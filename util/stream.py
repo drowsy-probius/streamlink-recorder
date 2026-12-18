@@ -8,7 +8,7 @@ from pathlib import Path
 from threading import Event
 from typing import Any
 
-from .providers import headers, stop_process
+from .providers import headers, stop_process, variables
 
 WORKER = str(Path(__file__).with_name("stream_worker.py"))
 
@@ -21,7 +21,7 @@ def arguments(job: dict[str, Any], probe: bool) -> list[str]:
     args = ["--no-config", "--plugin-dir", "/plugins", "--http-timeout", "15"]
     if job.get("proxy"):
         args += ["--http-proxy", job["proxy"]]
-    for key, value in headers(job.get("script"), job.get("language"), job.get("values_json")).items():
+    for key, value in headers(job.get("script"), job.get("language"), variables(job.get("env_file"))).items():
         args += ["--http-header", f"{key}={value}"]
     args += ["--json" if probe else "--stdout", "--", job["url"]]
     if not probe:

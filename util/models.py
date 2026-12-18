@@ -17,6 +17,7 @@ class Provider(Base):
     language: Mapped[str] = mapped_column(Text, default="python")
     script: Mapped[str] = mapped_column(Text, default="")
     values_json: Mapped[str] = mapped_column(Text, default="{}")
+    env_file: Mapped[str] = mapped_column(Text, default="")
 
 
 class Job(Base):

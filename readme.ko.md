@@ -18,7 +18,7 @@ docker run -d --name recorder --restart unless-stopped --stop-timeout 35 \
 
 ## 인증 스크립트
 
-대시보드의 **인증 스크립트**에서 Python 또는 Bash 코드와 스크립트에 전달할 값을 JSON으로 등록합니다. 앱은 등록값을 환경 변수로 전달하고, 스크립트는 HTTP 헤더 JSON을 표준 출력으로 반환해야 합니다.
+대시보드의 **인증 스크립트**에서 Python 또는 Bash 코드와 선택 사항인 환경변수 파일 경로를 등록합니다. 스크립트는 HTTP 헤더 JSON을 표준 출력으로 반환합니다.
 
 ```python
 import json
@@ -27,13 +27,7 @@ import os
 print(json.dumps({"Cookie": os.environ["CHZZK_COOKIE"]}))
 ```
 
-값 입력 예시:
-
-```json
-{"CHZZK_COOKIE":"NID_AUT=...; NID_SES=..."}
-```
-
-외부 비밀 저장소를 사용하려면 조회 코드를 스크립트 본문에 작성하고 주소·토큰·필드명 등을 값 JSON에 넣습니다. 앱에는 OpenBao 전용 설정이나 전용 네트워크가 없습니다. [OpenBao 코드는 참고 예시](examples/openbao_headers.py)일 뿐 자동으로 설치되거나 선택되지 않습니다.
+호스트에서 Compose의 ./config/chzzk.env 파일에 CHZZK_COOKIE=값 형태로 작성하고 대시보드에는 /config/chzzk.env 를 입력합니다. 실행할 때마다 파일을 다시 읽으며 변수 치환은 하지 않습니다. 경로를 비우면 파일 없이 실행합니다. 기존 JSON 값은 사용하지 않으므로 업그레이드 전에 파일로 옮기세요. 대시보드 접속자는 스크립트를 실행할 수 있으므로 신뢰하는 사용자만 접근하도록 하세요.
 
 스크립트는 방송 확인과 녹화 연결 때마다 실행됩니다. 테스트 결과와 로그에는 헤더 이름만 표시합니다. 스크립트 타임아웃은 `PROVIDER_TIMEOUT`(기본 12초)입니다.
 

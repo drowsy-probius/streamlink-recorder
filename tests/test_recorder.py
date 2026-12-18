@@ -1,5 +1,4 @@
 import ast
-import json
 import subprocess
 import threading
 import time
@@ -65,19 +64,20 @@ def test_fresh_database_migrates_to_head(tmp_path: Path) -> None:
     store = Store(path)
     columns = {row["name"] for row in store.read("PRAGMA table_info(jobs)")}
     assert "proxy" in columns
-    assert store.read("SELECT version_num FROM alembic_version") == [{"version_num": "0001"}]
+    assert store.read("SELECT version_num FROM alembic_version") == [{"version_num": "0002"}]
     assert store.jobs() == []
 
 
 def test_dashboard_persists_and_hides_headers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     db = tmp_path / "config.sqlite3"
     script = "import json, os; print(json.dumps({'Cookie': os.environ['COOKIE']}))"
-    values = json.dumps({"COOKIE": "private-canary"})
+    path = tmp_path / "test.env"
+    path.write_text("COOKIE=private-canary\n")
     store = Store(db)
     api = create_app(store, Supervisor(store)).test_client()
     assert api.get("/").status_code == 200
     assert api.get("/api/state").json["jobs"] == []
-    provider_data = {"name": "test", "language": "python", "script": script, "values": values}
+    provider_data = {"name": "test", "language": "python", "script": script, "env_file": str(path)}
     saved = api.post("/api/providers", json=provider_data).json
     result = api.post("/api/test", json=provider_data)
     assert result.json == {
@@ -86,9 +86,9 @@ def test_dashboard_persists_and_hides_headers(tmp_path: Path, monkeypatch: pytes
         "streamlink_arguments": ["--http-header Cookie=<hidden>"],
     }
     assert b"private-canary" not in result.data
-    assert providers.headers(script, "python", values)["Cookie"] == "private-canary"
-    changed = json.dumps({"COOKIE": "changed"})
-    assert providers.headers(script, "python", changed)["Cookie"] == "changed"
+    assert b"private-canary" not in api.get("/api/state").data
+    assert api.get("/api/state").json["providers"][0]["env_file"] == str(path)
+    path.write_text("COOKIE=changed\n")
     job = api.post(
         "/api/jobs",
         json={
@@ -103,15 +103,19 @@ def test_dashboard_persists_and_hides_headers(tmp_path: Path, monkeypatch: pytes
     saved_job = Store(db).jobs()[0]
     assert saved_job["enabled"] == 0 and saved_job["keep_ts"] == 0
     assert saved_job["proxy"] == "http://proxy1:8888"
+    assert "Cookie=changed" in stream.arguments(saved_job, False)
+    path.unlink()
+    assert api.post("/api/test", json=provider_data).status_code == 422
+    path.write_text("COOKIE=restored\n")
     assert stream.arguments(saved_job, True)[5:7] == ["--http-proxy", "http://proxy1:8888"]
     failed = api.post(
         "/api/test",
-        json={"language": "bash", "script": "echo private-canary >&2; exit 1", "values": "{}"},
+        json={"language": "bash", "script": "echo private-canary >&2; exit 1"},
     )
     assert failed.status_code == 422 and b"private-canary" not in failed.data
     api.put(
         "/api/providers/1",
-        json={"name": "failed", "language": "python", "script": "raise RuntimeError()", "values": "{}"},
+        json={"name": "failed", "language": "python", "script": "raise RuntimeError()"},
     )
     with pytest.raises(providers.ProviderError):
         stream.launch(store.jobs()[0])
@@ -173,8 +177,9 @@ def test_two_simultaneous_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     sup = Supervisor(store)
     client = create_app(store, sup).test_client()
     script = "import json, os; print(json.dumps({'Cookie': os.environ['COOKIE']}))"
-    script_values = json.dumps({"COOKIE": "private-canary"})
-    provider_data = {"name": "dynamic", "language": "python", "script": script, "values": script_values}
+    path = tmp_path / "stream.env"
+    path.write_text("COOKIE=private-canary\n")
+    provider_data = {"name": "dynamic", "language": "python", "script": script, "env_file": str(path)}
     assert client.post("/api/test", json=provider_data).json == {
         "headers": ["Cookie"],
         "variables": ["COOKIE"],
@@ -291,6 +296,6 @@ def test_segment_enumeration(tmp_path: Path) -> None:
 def test_header_timeout_and_non_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PROVIDER_TIMEOUT", "0.2")
     with pytest.raises(providers.ProviderError, match="초과"):
-        providers.headers("import time; time.sleep(15)", "python", "{}")
+        providers.headers("import time; time.sleep(15)", "python", {})
     with pytest.raises(providers.ProviderError, match="JSON"):
-        providers.headers("print('invalid')", "python", "{}")
+        providers.headers("print('invalid')", "python", {})

@@ -38,7 +38,7 @@ class Store:
             return db.execute(sql, args).lastrowid
 
     def jobs(self: Self) -> list[dict[str, Any]]:
-        return self.read("""SELECT j.*,p.language,p.script,p.values_json,p.name AS provider_name FROM jobs j
+        return self.read("""SELECT j.*,p.language,p.script,p.env_file,p.name AS provider_name FROM jobs j
                             LEFT JOIN providers p ON p.id=j.provider_id ORDER BY j.id""")
 
     def enqueue(self: Self, job: dict[str, Any], path: Path) -> None:

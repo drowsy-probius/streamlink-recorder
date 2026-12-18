@@ -68,7 +68,7 @@ def create_app(store: Store, supervisor: Supervisor) -> Flask:
             item["file"] = Path(item.pop("path")).name
         return jsonify(
             jobs=jobs,
-            providers=store.read("SELECT * FROM providers ORDER BY id"),
+            providers=store.read("SELECT id,name,language,script,env_file FROM providers ORDER BY id"),
             encoders=ENCODERS,
             conversions=queue,
             streamlink=version("streamlink"),
@@ -81,28 +81,27 @@ def create_app(store: Store, supervisor: Supervisor) -> Flask:
         name = data.get("name", "").strip() or "인증 스크립트"
         language = data.get("language", "python")
         script = data.get("script", "")
-        values = data.get("values", "{}")
-        providers.variables(values)
+        env_file = data.get("env_file", "").strip()
         if key is None:
             key = store.write(
-                "INSERT INTO providers(name,program,language,script,values_json) VALUES(?,'',?,?,?)",
-                (name, language, script, values),
+                "INSERT INTO providers(name,program,language,script,env_file) VALUES(?,'',?,?,?)",
+                (name, language, script, env_file),
             )
         else:
             store.write(
-                "UPDATE providers SET name=?,language=?,script=?,values_json=? WHERE id=?",
-                (name, language, script, values, key),
+                "UPDATE providers SET name=?,language=?,script=?,env_file=? WHERE id=?",
+                (name, language, script, env_file, key),
             )
         return jsonify(id=key)
 
     @app.post("/api/test")
     def test() -> Response:
         data = request.get_json()
-        values = data.get("values", "{}")
+        values = providers.variables(data.get("env_file", "").strip())
         result = providers.headers(data.get("script"), data.get("language"), values)
         return jsonify(
             headers=list(result),
-            variables=sorted(providers.variables(values)),
+            variables=sorted(values),
             streamlink_arguments=[f"--http-header {name}=<hidden>" for name in result],
         )
 

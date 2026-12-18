@@ -7,6 +7,8 @@ import subprocess
 import sys
 from typing import Any
 
+from dotenv import dotenv_values
+
 
 class ProviderError(Exception):
     pass
@@ -38,19 +40,18 @@ def stop_process(proc: subprocess.Popen[Any] | None, grace: float = 3) -> None:
             proc.wait()
 
 
-def variables(source: str) -> dict[str, str]:
+def variables(path: str | None) -> dict[str, str]:
+    if not path:
+        return {}
     try:
-        result = json.loads(source or "{}")
-    except ValueError:
-        raise ProviderError("스크립트 값은 JSON 객체여야 합니다.") from None
-    if not isinstance(result, dict) or any(
-        not isinstance(k, str) or not isinstance(v, str) for k, v in result.items()
-    ):
-        raise ProviderError("스크립트 값은 문자열 키와 문자열 값으로 구성해야 합니다.")
-    return result
+        with open(path, encoding="utf-8-sig") as source:
+            parsed = dotenv_values(stream=source, interpolate=False)
+    except (OSError, ValueError):
+        raise ProviderError("환경변수 파일을 읽을 수 없습니다. 컨테이너 안의 경로를 확인하세요.") from None
+    return {key: value for key, value in parsed.items() if value is not None}
 
 
-def headers(script: str | None, language: str | None, values: str | None) -> dict[str, str]:
+def headers(script: str | None, language: str | None, variables: dict[str, str]) -> dict[str, str]:
     if not script:
         return {}
     commands = {"python": [sys.executable, "-I", "-B", "-"], "bash": ["/bin/bash", "-s"]}
@@ -75,7 +76,7 @@ def headers(script: str | None, language: str | None, values: str | None) -> dic
     }
     env.setdefault("HOME", "/tmp")
     env.setdefault("LANG", "C.UTF-8")
-    env.update(variables(values or "{}"))
+    env.update(variables)
     proc: subprocess.Popen[bytes] | None = None
     try:
         proc = subprocess.Popen(

@@ -3,7 +3,7 @@ interface Provider {
   name: string;
   language: string;
   script: string;
-  values_json: string;
+  env_file: string;
 }
 interface Status {
   state: string;
@@ -76,7 +76,7 @@ const encoder = el<HTMLSelectElement>("encoder"),
   options = el<HTMLInputElement>("options");
 const language = el<HTMLSelectElement>("language"),
   script = el<HTMLTextAreaElement>("script"),
-  values = el<HTMLTextAreaElement>("values"),
+  envFile = el<HTMLInputElement>("env-file"),
   provider = el<HTMLSelectElement>("provider-select"),
   device = el<HTMLInputElement>("device");
 const keep = jobForm.elements.namedItem("keep_ts") as HTMLInputElement;
@@ -259,7 +259,7 @@ function conversionRow(c: Conversion): HTMLElement {
 async function testScript(
   scriptSource: string,
   scriptLanguage: string,
-  scriptValues: string,
+  envFilePath: string,
 ): Promise<string> {
   const result = await api<{
     headers: string[];
@@ -268,7 +268,7 @@ async function testScript(
   }>("test", "POST", {
     script: scriptSource,
     language: scriptLanguage,
-    values: scriptValues,
+    env_file: envFilePath,
   });
   const variables = result.variables.length
     ? "env: " + result.variables.join(", ")
@@ -299,7 +299,7 @@ function providerRow(p: Provider): HTMLElement {
       "개 작업 연결",
     [
       button("테스트", async (): Promise<void> =>
-        toast(await testScript(p.script, p.language, p.values_json)),
+        toast(await testScript(p.script, p.language, p.env_file)),
       ),
       button("편집", (): void => editProvider(p)),
       button(
@@ -425,7 +425,7 @@ function editProvider(p?: Provider): void {
   if (p) {
     language.value = p.language;
     script.value = p.script;
-    values.value = p.values_json;
+    envFile.value = p.env_file;
     (providerForm.elements.namedItem("name") as HTMLInputElement).value =
       p.name;
   }
@@ -456,7 +456,7 @@ el("test").onclick = async (): Promise<void> => {
     el("test-result").textContent = await testScript(
       script.value,
       language.value,
-      values.value,
+      envFile.value,
     );
   } catch (e) {
     el("test-result").textContent =

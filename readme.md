@@ -13,7 +13,7 @@ docker run -d --name recorder --restart unless-stopped --stop-timeout 35 \
 
 The container listens on `0.0.0.0:8080` and runs as UID/GID 1000. There is no dashboard authentication.
 
-Create Python or Bash header scripts directly in the dashboard. Stored JSON values are supplied as environment variables; the script prints one JSON object containing HTTP header names and values. Secret-store-specific behavior, Docker networks, and hardware devices are not built in. The OpenBao file under `examples/` is only reference code that can be adapted and pasted into the dashboard.
+Create Python or Bash header scripts directly in the dashboard. An optional container-side dotenv file is read on each invocation. Move any previous JSON settings into this file before upgrading; the script prints one JSON object containing HTTP header names and values. Secret-store-specific behavior, Docker networks, and hardware devices are not built in. The OpenBao file under `examples/` is only reference code that can be adapted and pasted into the dashboard.
 
 Each job can set an optional HTTP proxy such as `http://proxy1:8888`. It applies only to that job's Streamlink probe and download. Leave it empty for a direct connection.
 

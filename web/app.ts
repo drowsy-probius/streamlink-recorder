@@ -55,6 +55,7 @@ interface State {
   recordings: (Status & {name: string; started: number})[];
   encoders: Record<string, string>;
   streamlink: string;
+  disk?: { path: string; total: number; used: number; free: number } | null;
   worker_online: boolean;
 }
 const labels: Record<string, string> = {
@@ -156,6 +157,24 @@ function size(bytes: number): string {
     : bytes < 1073741824
       ? (bytes / 1048576).toFixed(1) + " MB"
       : (bytes / 1073741824).toFixed(2) + " GB";
+}
+function showStorage(data: State): void {
+  const disk = data.disk;
+  const bar = el<HTMLProgressElement>("disk-bar");
+  const details = el("disk-details");
+  el("disk-path").textContent = "녹화 저장소" + (disk ? " · " + disk.path : "");
+  bar.hidden = !disk || !disk.total;
+  if (!disk || !disk.total) {
+    details.textContent = data.worker_online ? "용량 조회 불가" : "워커 오프라인";
+    return;
+  }
+  function capacity(bytes: number): string {
+    const unit = bytes >= 2 ** 40 ? 4 : bytes >= 2 ** 30 ? 3 : 2;
+    return (bytes / 1024 ** unit).toFixed(2) + " " + ["", "", "MiB", "GiB", "TiB"][unit];
+  }
+  bar.value = (disk.used / disk.total) * 100;
+  bar.classList.toggle("high", disk.free / disk.total < 0.1);
+  details.textContent = `전체 ${capacity(disk.total)} · 사용 ${capacity(disk.used)} (${bar.value.toFixed(1)}%) · 남음 ${capacity(disk.free)}`;
 }
 function duration(s: number): string {
   return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60]
@@ -363,6 +382,7 @@ async function refresh(): Promise<void> {
     const data = await api<State>("state");
     if (id !== serial) return;
     state = data;
+    showStorage(data);
     const { jobs, providers, conversions } = data;
     el("history-list").replaceChildren(...(data.recordings.length
       ? data.recordings.map(historyRow)

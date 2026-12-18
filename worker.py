@@ -1,5 +1,6 @@
 import fcntl
 import os
+import shutil
 import signal
 import threading
 from importlib.metadata import version
@@ -8,6 +9,14 @@ from types import FrameType
 
 from util.recorder import Supervisor
 from util.store import Store
+
+
+def disk_usage(path: str) -> dict[str, int | str] | None:
+    try:
+        usage = shutil.disk_usage(path)
+    except OSError:
+        return None
+    return {"path": path, "total": usage.total, "used": usage.used, "free": usage.free}
 
 
 def main() -> None:
@@ -31,7 +40,7 @@ def main() -> None:
             while not stop.is_set():
                 if not supervisor.monitor.is_alive() or not supervisor.encoder.is_alive():
                     raise RuntimeError("Worker thread stopped")
-                store.heartbeat(sl, supervisor.statuses())
+                store.heartbeat(sl, supervisor.statuses(), disk_usage(os.getenv("DATA_DIR") or "/data"))
                 stop.wait(2)
         finally:
             supervisor.close()

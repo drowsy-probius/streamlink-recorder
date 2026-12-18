@@ -62,3 +62,17 @@ def test_role_retention() -> None:
         assert targets.published(role, "a" * 32, rows)
         assert not targets.published(role, "b" * 32, rows)
     assert [r["id"] for r in retention.old_images(rows)] == [0, 4]
+
+
+def test_worker_disk(tmp_path: Path) -> None:
+    from worker import disk_usage
+
+    assert disk_usage(str(tmp_path / "absent")) is None
+    usage = disk_usage(str(tmp_path))
+    assert usage and usage["total"] >= usage["used"] + usage["free"]
+    store = Store(tmp_path / "test.db")
+    store.heartbeat("8.6.3", {}, usage)
+    web = create_app(store).test_client()
+    assert web.get("/api/state").get_json()["disk"] == usage
+    store.write("UPDATE worker_status SET updated=0")
+    assert web.get("/api/state").get_json()["disk"] is None

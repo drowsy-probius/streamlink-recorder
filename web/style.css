@@ -452,3 +452,10 @@ output {
 .bitrate { display: block; width: 150px; height: 27px; margin-top: 6px; margin-left: auto; }
 nav { overflow-x: auto; }
 .favicon { width: 20px; height: 20px; object-fit: contain; vertical-align: -4px; margin-right: 9px; border-radius: 4px; }
+
+.storage { margin-top: 14px; padding: 15px 20px; }
+.storage > div { display: flex; justify-content: space-between; gap: 6px 16px; flex-wrap: wrap; }
+.storage strong { font-size: 14px; margin: 0; }
+#disk-details { font-variant-numeric: tabular-nums; font-size: 13px; overflow-wrap: anywhere; }
+#disk-bar { width: 100%; height: 10px; margin-top: 9px; accent-color: var(--accent); }
+#disk-bar.high { accent-color: #cc423c; }

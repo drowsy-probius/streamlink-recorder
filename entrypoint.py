@@ -97,6 +97,7 @@ def create_app(store: Store) -> Flask:
                 for r in store.read("SELECT name,summary FROM recordings ORDER BY id DESC LIMIT 100")
             ],
             streamlink=version,
+            disk=statuses.get("_disk"),
             worker_online=bool(version),
         )
 

@@ -25,10 +25,17 @@ class Store:
     def recover_queue(self: Self) -> None:
         self.write("UPDATE conversions SET state='queued',progress=0 WHERE state='converting'")
 
-    def heartbeat(self: Self, version: str, statuses: dict[int, dict[str, Any]]) -> None:
+    def heartbeat(
+        self: Self,
+        version: str,
+        statuses: dict[int, dict[str, Any]],
+        disk: dict[str, int | str] | None = None,
+    ) -> None:
+        payload = {str(key): value for key, value in statuses.items()}
+        payload["_disk"] = disk
         self.write(
             "INSERT OR REPLACE INTO worker_status(id,updated,version,statuses) VALUES(1,?,?,?)",
-            (int(time.time()), version, json.dumps(statuses, ensure_ascii=False)),
+            (int(time.time()), version, json.dumps(payload, ensure_ascii=False)),
         )
 
     def snapshot(self: Self) -> tuple[str, dict[str, Any]]:

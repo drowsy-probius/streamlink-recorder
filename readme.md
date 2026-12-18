@@ -45,3 +45,9 @@ uv run --locked pytest -q
 ```
 
 The GitHub workflow checks Streamlink on Sundays at 19:17 UTC and on main pushes. Automatic runs skip Docker when the declared version is current. Manual dispatch forces a build. After a successful update it pushes the tested image tags to GHCR, then commits the project pin and lockfile. Deployments remain manual.
+
+### Retention
+
+The upstream repository uses seven-day Actions artifact and log retention. The workflow disables the setup-uv remote cache and does not upload intermediate build artifacts. Successful main runs keep the three newest unexpired repository artifacts and the latest GHCR image plus two earlier automated builds. Custom tags and untagged manifests are protected. Without a unique latest tag no images are deleted.
+
+Run **python3 scripts/retention.py** with an authenticated GitHub CLI to preview eligible items without deleting anything.

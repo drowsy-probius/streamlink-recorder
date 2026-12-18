@@ -24,7 +24,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.14.0'
-          enable-cache: true
+          enable-cache: false
       - name: Resolve stable Streamlink
         id: resolve
         run: |
@@ -43,6 +43,7 @@ jobs:
             echo "Already current. Skipping the Docker build and publish." >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Lint, format and test with FFmpeg
+        if: github.event_name != 'schedule' || steps.resolve.outputs.publish == 'true'
         run: |
           if ! command -v ffmpeg >/dev/null; then
             sudo apt-get update -qq
@@ -68,7 +69,8 @@ jobs:
         id: upload
         if: steps.resolve.outputs.publish == 'true'
         run: |
-          for tag in "streamlink-$VERSION" "sha-${GITHUB_SHA:0:12}-sl$VERSION" latest; do
+          # Leave each build a unique tag so a rebuild never strands the previous digest.
+          for tag in "sha-${GITHUB_SHA:0:12}-sl$VERSION-r$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "streamlink-$VERSION" latest; do
             if [[ "$tag" != latest ]]; then docker tag "$IMAGE:latest" "$IMAGE:$tag"; fi
             docker push "$IMAGE:$tag"
           done
@@ -81,3 +83,22 @@ jobs:
           git add -- pyproject.toml uv.lock
           git commit -m "chore: sync Streamlink $VERSION after GHCR publication"
           git push origin HEAD:main
+
+  retention:
+    needs: publish
+    if: github.ref == 'refs/heads/main' && github.repository == 'drowsy-probius/streamlink-recorder'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Retain three build artifacts and three recorder images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/retention.py --apply

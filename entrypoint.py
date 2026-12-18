@@ -3,7 +3,6 @@ import os
 import signal
 import sqlite3
 import threading
-from importlib.metadata import version
 from pathlib import Path
 from types import FrameType
 
@@ -11,12 +10,11 @@ from flask import Flask, Response, jsonify, request
 from waitress import serve
 
 from util import icons, providers, proxy
-from util.convert import ENCODERS, tuning
-from util.recorder import Supervisor
+from util.presets import ENCODERS, tuning
 from util.store import Store
 
 
-def create_app(store: Store, supervisor: Supervisor) -> Flask:
+def create_app(store: Store) -> Flask:
     app = Flask(__name__, static_folder="web", static_url_path="/assets")
     app.config["MAX_CONTENT_LENGTH"] = 65536
 
@@ -56,8 +54,8 @@ def create_app(store: Store, supervisor: Supervisor) -> Flask:
 
     @app.get("/healthz")
     def health() -> tuple[Response, int]:
-        alive = supervisor.monitor.is_alive() and supervisor.encoder.is_alive()
-        return jsonify(ok=alive), 200 if alive else 503
+        store.read("SELECT 1 FROM jobs LIMIT 1")
+        return jsonify(ok=True), 200
 
     @app.get("/api/favicon/<domain>")
     def favicon(domain: str) -> Response:
@@ -77,12 +75,12 @@ def create_app(store: Store, supervisor: Supervisor) -> Flask:
     @app.get("/api/state")
     def state() -> Response:
         jobs = store.jobs()
-        statuses = supervisor.statuses()
+        version, statuses = store.snapshot()
         revisions = {r["domain"]: r["expires"] for r in store.read("SELECT domain, expires FROM favicons")}
         for job in jobs:
             job["domain"] = icons.domain(job["url"])
+            job["status"] = statuses.get(str(job["id"]), {"state": "waiting" if job["enabled"] else "paused"})
             job["icon_revision"] = revisions.get(job["domain"], 0)
-            job["status"] = statuses.get(job["id"], {"state": "waiting" if job["enabled"] else "paused"})
         queue = store.read("""SELECT id,job_id,name,path,state,message,progress,source_size,output_size,
                               encoder,created,keep_ts FROM conversions
                               ORDER BY CASE state WHEN 'converting' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,id DESC
@@ -98,7 +96,8 @@ def create_app(store: Store, supervisor: Supervisor) -> Flask:
                 dict(json.loads(r["summary"]), name=r["name"])
                 for r in store.read("SELECT name,summary FROM recordings ORDER BY id DESC LIMIT 100")
             ],
-            streamlink=version("streamlink"),
+            streamlink=version,
+            worker_online=bool(version),
         )
 
     @app.post("/api/providers")
@@ -207,21 +206,20 @@ def create_app(store: Store, supervisor: Supervisor) -> Flask:
 
 def main() -> None:
     store = Store(os.getenv("DB_PATH", "/config/recorder.sqlite3"))
-    supervisor = Supervisor(store)
-    app = create_app(store, supervisor)
+    stop = threading.Event()
+    app = create_app(store)
 
     def shutdown(_signum: int, _frame: FrameType | None) -> None:
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, shutdown)
-    supervisor.start()
-    threading.Thread(target=icons.worker, args=(store, supervisor.stop), daemon=True).start()
+    threading.Thread(target=icons.worker, args=(store, stop), daemon=True).start()
     try:
         serve(
             app, host="0.0.0.0", port=int(os.getenv("PORT", "8080")), threads=8, max_request_body_size=65536
         )
     finally:
-        supervisor.close()
+        stop.set()
 
 
 if __name__ == "__main__":

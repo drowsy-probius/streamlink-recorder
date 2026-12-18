@@ -1,20 +1,23 @@
 # Streamlink Recorder
 
-컨테이너 하나에서 여러 방송을 녹화합니다. 작업, 대시보드에서 작성한 인증 스크립트, MP4 변환 대기열은 `/config/recorder.sqlite3`에 저장됩니다.
+대시보드와 녹화 워커가 같은 호스트의 로컬 `/config/recorder.sqlite3`를 공유합니다. DB마다 워커 한 개가 모든 녹화와 변환을 담당합니다. 인증 스크립트에 필요한 환경변수 파일과 네트워크는 테스트용 대시보드와 실제 실행용 워커 양쪽에서 접근할 수 있어야 합니다.
 
 ## 실행
 
+저장소의 docker-compose.yml에서 녹화 경로를 설정합니다. 기존 단일 컨테이너는 최초 이관 때 먼저 종료하고 기존 /config와 /data 경로를 유지하세요. UID/GID 1000이 두 경로에 쓸 수 있어야 합니다. 대시보드는 인증 없이 0.0.0.0:8080으로 열립니다. 신뢰하는 네트워크에만 연결하세요.
+
 ```bash
-mkdir -p config
-docker run -d --name recorder --restart unless-stopped --stop-timeout 35 \
-  -p 8080:8080 \
-  -v "$PWD/config:/config" \
-  -v /mnt/extHDD/streamlink/videos:/data \
-  -e TZ=Asia/Seoul \
-  ghcr.io/drowsy-probius/streamlink-recorder:latest
+mkdir -p config data
+docker compose up -d dashboard worker
+# 대시보드만 갱신
+docker compose pull dashboard
+docker compose up -d --no-deps dashboard
+# 워커만 갱신 (녹화가 잠시 끊기므로 시점에 주의)
+docker compose pull worker
+docker compose up -d --no-deps worker
 ```
 
-컨테이너는 `0.0.0.0:8080`에서 대시보드를 엽니다. 대시보드 인증은 없습니다. UID/GID 1000이 `/config`와 `/data`에 쓸 수 있어야 합니다.
+대시보드는 12초 동안 워커의 상태 갱신이 없으면 오프라인으로 표시합니다. 워커를 재시작하면 기존 TS를 마무리하고 활성 작업을 새 파일에 녹화합니다. 중단된 변환은 다시 대기열에 들어갑니다. 공통 DB 스키마 변경 시에는 두 역할을 함께 업데이트하세요.
 
 ## 인증 스크립트
 
@@ -72,4 +75,4 @@ uv run --locked ruff format --check .
 uv run --locked pytest -q
 ```
 
-GitHub Actions는 매주 Streamlink 최신 버전을 확인합니다. 코드 push와 수동 실행은 항상 빌드하고, 주간 실행은 현재 고정 버전이 최신이면 빌드하지 않습니다. 이미지 게시가 성공한 뒤에만 `pyproject.toml`과 `uv.lock`을 갱신합니다. 중간 아티팩트는 업로드하지 않으며 저장소 아티팩트와 GHCR 이전 이미지 수를 제한합니다.
+GitHub Actions는 push 때 각 역할의 코드, Docker 빌드 단계, uv 의존성을 GHCR에 게시된 버전과 비교합니다. 변경된 역할만 빌드합니다. 주간 실행은 Streamlink가 최신이면 건너뜁니다. 수동 실행은 dashboard, worker, both 중 선택합니다. 게시 성공 후 버전과 잠금 파일을 커밋하며 역할별 최신 3개 이미지와 아티팩트 3개를 유지합니다.

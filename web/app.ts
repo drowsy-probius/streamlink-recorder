@@ -55,6 +55,7 @@ interface State {
   recordings: (Status & {name: string; started: number})[];
   encoders: Record<string, string>;
   streamlink: string;
+  worker_online: boolean;
 }
 const labels: Record<string, string> = {
   recording: "녹화 중",
@@ -366,9 +367,9 @@ async function refresh(): Promise<void> {
     el("history-list").replaceChildren(...(data.recordings.length
       ? data.recordings.map(historyRow)
       : [empty("녹화 이력이 없습니다", "녹화가 끝나면 회차별 통계가 표시됩니다.")]));
-    el("connection").textContent = "● 연결됨";
-    el("connection").className = "badge online";
-    el("environment").textContent = "Streamlink " + data.streamlink;
+    el("connection").textContent = data.worker_online ? "● 워커 연결됨" : "워커 오프라인";
+    el("connection").className = data.worker_online ? "badge online" : "badge error";
+    el("environment").textContent = data.worker_online ? "Streamlink " + data.streamlink : "대시보드 연결됨";
     el("total").textContent = String(jobs.length);
     el("active").textContent = String(
       jobs.filter((j: Job): boolean => j.status.state === "recording").length,

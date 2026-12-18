@@ -6,7 +6,7 @@ import pytest
 
 from entrypoint import create_app
 from util import convert, icons
-from util.recorder import Supervisor
+from util.presets import ENCODERS
 from util.store import Store
 
 
@@ -46,7 +46,7 @@ def test_mp4_preset(tmp_path: Path) -> None:
         tmp_path / "a.ts",
         tmp_path / "a.mp4",
         "hevc_vaapi",
-        convert.ENCODERS["hevc_vaapi"],
+        ENCODERS["hevc_vaapi"],
         "/dev/dri/test",
         6000000,
     )
@@ -80,7 +80,7 @@ def test_favicon_cache(tmp_path: Path) -> None:
         icons.refresh(store, stop)
         icons.refresh(store, stop)
         retry.assert_called_once_with("example.com")
-    client = create_app(store, Supervisor(store)).test_client()
+    client = create_app(store).test_client()
     assert client.get("/api/favicon/example.com").data == b"icon"
     assert all(j["icon_revision"] for j in client.get("/api/state").get_json()["jobs"])
     assert icons.domain("http://127.0.0.1/foo") == ""

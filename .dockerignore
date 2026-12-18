@@ -12,3 +12,4 @@
 !web/*.ts
 !web/*.css
 !web/*.html
+!worker.py

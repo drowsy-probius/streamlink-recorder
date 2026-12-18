@@ -2,16 +2,16 @@
 
 [한국어 설명서](readme.ko.md)
 
-One Linux container records multiple independent Streamlink jobs. SQLite stores jobs, dashboard-managed header scripts, and the FFmpeg conversion queue.
+Run one dashboard and one recording worker per local SQLite database. Both mount the same writable /config and need access to header script resources. Only the worker needs /data and GPU devices. Stop the old combined service before switching and keep its original paths. Both services run as UID/GID 1000. The dashboard listens on 0.0.0.0:8080 without authentication. Restrict it to trusted networks.
 
 ```bash
-mkdir -p config
-docker run -d --name recorder --restart unless-stopped --stop-timeout 35 \
-  -p 8080:8080 -v "$PWD/config:/config" -v "$PWD/data:/data" \
-  ghcr.io/drowsy-probius/streamlink-recorder:latest
+mkdir -p config data
+docker compose up -d dashboard worker
+docker compose pull dashboard
+docker compose up -d --no-deps dashboard
 ```
 
-The container listens on `0.0.0.0:8080` and runs as UID/GID 1000. There is no dashboard authentication.
+Use the same update commands with worker when a recording gap is acceptable. Restarting the worker finalizes the current segment, resumes active jobs in new files and requeues interrupted conversions. Update both services together for shared schema changes.
 
 Create Python or Bash header scripts directly in the dashboard. An optional container-side dotenv file is read on each invocation. Move any previous JSON settings into this file before upgrading; the script prints one JSON object containing HTTP header names and values. Secret-store-specific behavior, Docker networks, and hardware devices are not built in. The OpenBao file under `examples/` is only reference code that can be adapted and pasted into the dashboard.
 
@@ -30,4 +30,4 @@ uv run --locked ruff format --check .
 uv run --locked pytest -q
 ```
 
-Code pushes and manual dispatch always build. The scheduled run skips the image when the pinned Streamlink version is already current. A successful version update then commits `pyproject.toml` and `uv.lock`; retention jobs limit Actions artifacts and older GHCR images.
+Pushes compare each role's code, build steps and locked dependencies to published GHCR images. Manual dispatch selects dashboard, worker or both. Weekly checks skip current Streamlink pins and commit updated dependencies after publication. Retention keeps three releases per role and three Actions artifacts.

@@ -1,6 +1,9 @@
 """Persist configuration and conversion work independently of the HTTP process."""
 
+import fcntl
+import json
 import sqlite3
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -13,10 +16,28 @@ class Store:
     def __init__(self: Self, path: str | Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        upgrade(self.path)
-        with self.connect() as db:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.execute("UPDATE conversions SET state='queued',progress=0 WHERE state='converting'")
+        with self.path.with_suffix(self.path.suffix + ".migrate.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            upgrade(self.path)
+            with self.connect() as db:
+                db.execute("PRAGMA journal_mode=WAL")
+
+    def recover_queue(self: Self) -> None:
+        self.write("UPDATE conversions SET state='queued',progress=0 WHERE state='converting'")
+
+    def heartbeat(self: Self, version: str, statuses: dict[int, dict[str, Any]]) -> None:
+        self.write(
+            "INSERT OR REPLACE INTO worker_status(id,updated,version,statuses) VALUES(1,?,?,?)",
+            (int(time.time()), version, json.dumps(statuses, ensure_ascii=False)),
+        )
+
+    def snapshot(self: Self) -> tuple[str, dict[str, Any]]:
+        rows = self.read(
+            "SELECT version,statuses FROM worker_status WHERE id=1 AND updated>=?", (int(time.time()) - 12,)
+        )
+        if not rows:
+            return "", {}
+        return rows[0]["version"], json.loads(rows[0]["statuses"])
 
     @contextmanager
     def connect(self: Self) -> Iterator[sqlite3.Connection]:

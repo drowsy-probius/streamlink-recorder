@@ -13,6 +13,7 @@ VERSIONS = "/users/drowsy-probius/packages/container/streamlink-recorder/version
 KEEP = 3
 BUILD_TAG = re.compile(r"sha-[a-f0-9]{12}-sl[0-9][0-9a-zA-Z._-]*")
 VERSION_TAG = re.compile(r"streamlink-[0-9][0-9a-zA-Z._-]*")
+ROLE_TAG = re.compile(r"(dashboard|worker)-[a-f0-9]{32}-r[0-9]+-[0-9]+")
 Item = dict[str, Any]
 
 
@@ -40,15 +41,22 @@ def tags(version: Item) -> list[str]:
 def is_build(version: Item) -> bool:
     names = tags(version)
     # Exclude custom tags, latest, and untagged manifests (possibly architecture layers).
+    if names and all(ROLE_TAG.fullmatch(t) for t in names):
+        return True
     return any(BUILD_TAG.fullmatch(t) for t in names) and all(
         BUILD_TAG.fullmatch(t) or VERSION_TAG.fullmatch(t) for t in names
     )
 
 
 def old_images(versions: list[Item]) -> list[Item]:
-    if sum("latest" in tags(v) for v in versions) != 1:
-        return []
-    return newest([v for v in versions if is_build(v)])[KEEP - 1 :]
+    obsolete = []
+    for role in ("dashboard", "worker", "latest"):
+        if sum(role in tags(v) for v in versions) != 1:
+            continue
+        prefix = "sha-" if role == "latest" else role + "-"
+        builds = [v for v in versions if is_build(v) and any(t.startswith(prefix) for t in tags(v))]
+        obsolete.extend(newest(builds)[KEEP - 1 :])
+    return obsolete
 
 
 def prune(apply: bool) -> None:

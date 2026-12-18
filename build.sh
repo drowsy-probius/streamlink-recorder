@@ -2,7 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 image=${IMAGE:-ghcr.io/drowsy-probius/streamlink-recorder}
-version=$(uv run --locked python -c 'from importlib.metadata import version; print(version("streamlink"))')
-docker build --build-arg STREAMLINK_VERSION="$version" \
-  --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
-  -t "$image:latest" -t "$image:streamlink-$version" .
+if (( !$# )); then set -- dashboard worker; fi
+for role in "$@"; do
+  [[ "$role" == dashboard || "$role" == worker ]] || exit 2
+  docker build --pull --target "$role" --build-arg STREAMLINK_VERSION="$(python3 scripts/version.py)" \
+    --label org.opencontainers.image.revision="$(git rev-parse HEAD)" -t "$image:$role" .
+done

@@ -1,13 +1,29 @@
+x-base: &base
+  user: "1000:1000"
+  init: true
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-file: "5"
+      max-size: "10m"
+
 services:
-  recorder:
-    image: ghcr.io/drowsy-probius/streamlink-recorder:latest
-    container_name: streamlink-recorder
-    user: "1000:1000"
-    init: true
-    restart: unless-stopped
-    stop_grace_period: 35s
+  dashboard:
+    <<: *base
+    image: ghcr.io/drowsy-probius/streamlink-recorder:dashboard
     ports:
       - "8080:8080"
+    environment:
+      TZ: Asia/Seoul
+    volumes:
+      - ./config:/config
+      - /etc/localtime:/etc/localtime:ro
+
+  worker:
+    <<: *base
+    image: ghcr.io/drowsy-probius/streamlink-recorder:worker
+    stop_grace_period: 35s
     environment:
       TZ: Asia/Seoul
       FFMPEG_SEGMENT_SIZE: "690"
@@ -16,8 +32,3 @@ services:
       - ./config:/config
       - ./data:/data
       - /etc/localtime:/etc/localtime:ro
-    logging:
-      driver: json-file
-      options:
-        max-file: "5"
-        max-size: "10m"

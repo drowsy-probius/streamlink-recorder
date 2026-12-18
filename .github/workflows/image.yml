@@ -4,8 +4,14 @@ on:
     branches: [main]
     paths-ignore: ['**.md', '.vscode/**']
   schedule:
-    - cron: '17 19 * * 0' # Monday 04:17 KST
+    - cron: '17 19 * * 0'
   workflow_dispatch:
+    inputs:
+      target:
+        description: Rebuild target
+        type: choice
+        options: [both, dashboard, worker]
+        default: both
 
 concurrency:
   group: recorder-publish
@@ -25,25 +31,43 @@ jobs:
         with:
           version: '0.14.0'
           enable-cache: false
-      - name: Resolve stable Streamlink
+      - name: Compare role inputs against published images
         id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
         run: |
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
           before=$(python3 scripts/version.py)
-          ./scripts/refresh-streamlink.sh
+          if [[ "$GITHUB_EVENT_NAME" != push && "$TARGET" != dashboard ]]; then
+            ./scripts/refresh-streamlink.sh
+          fi
           after=$(python3 scripts/version.py)
-          echo "VERSION=$after" >> "$GITHUB_ENV"
-          echo "Streamlink in pyproject.toml $before → latest compatible $after" >> "$GITHUB_STEP_SUMMARY"
           if [[ "$before" != "$after" ]]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$GITHUB_EVENT_NAME" == push || "$before" != "$after" ]]; then
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Already current. Skipping the Docker build and publish." >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$GITHUB_EVENT_NAME" == schedule && "$before" == "$after" ]]; then
+            echo "Streamlink $after is current" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
+          set -o pipefail
+          gh api --paginate --slurp '/users/drowsy-probius/packages/container/streamlink-recorder/versions?per_page=100' \
+            | jq 'add // []' | python3 scripts/targets.py > "$RUNNER_TEMP/roles"
+          source "$RUNNER_TEMP/roles"
+          roles=()
+          for role in dashboard worker; do
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              [[ "$TARGET" == both || "$TARGET" == "$role" ]] || continue
+            elif [[ "${!role}" != true ]]; then
+              continue
+            fi
+            roles+=("$role")
+          done
+          cat "$RUNNER_TEMP/roles" >> "$GITHUB_OUTPUT"
+          echo "roles=${roles[*]}" >> "$GITHUB_OUTPUT"
+          echo "Streamlink $before → $after. Build targets: ${roles[*]:-none}" >> "$GITHUB_STEP_SUMMARY"
       - name: Lint, format and test with FFmpeg
-        if: github.event_name != 'schedule' || steps.resolve.outputs.publish == 'true'
+        if: github.event_name != 'schedule' || steps.resolve.outputs.roles != ''
         run: |
           if ! command -v ffmpeg >/dev/null; then
             sudo apt-get update -qq
@@ -52,36 +76,41 @@ jobs:
           uv run --locked ruff check .
           uv run --locked ruff format --check .
           uv run --locked pytest -q
-      - name: Build and test the production image
-        if: steps.resolve.outputs.publish == 'true'
+      - name: Build and test selected images
+        if: steps.resolve.outputs.roles != ''
+        env:
+          ROLES: ${{ steps.resolve.outputs.roles }}
         run: |
-          docker build --pull --build-arg STREAMLINK_VERSION="$VERSION" \
-            --label org.opencontainers.image.revision="$GITHUB_SHA" \
-            -t "$IMAGE:latest" .
-          ./test-run.sh "$IMAGE:latest"
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: steps.resolve.outputs.publish == 'true'
+          read -ra roles <<< "$ROLES"
+          ./build.sh "${roles[@]}"
+          ./test-run.sh "${roles[@]}"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        if: steps.resolve.outputs.roles != ''
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Publish tested tags
-        id: upload
-        if: steps.resolve.outputs.publish == 'true'
+      - name: Publish selected tags
+        if: steps.resolve.outputs.roles != ''
+        env:
+          ROLES: ${{ steps.resolve.outputs.roles }}
         run: |
-          # Leave each build a unique tag so a rebuild never strands the previous digest.
-          for tag in "sha-${GITHUB_SHA:0:12}-sl$VERSION-r$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "streamlink-$VERSION" latest; do
-            if [[ "$tag" != latest ]]; then docker tag "$IMAGE:latest" "$IMAGE:$tag"; fi
+          source "$RUNNER_TEMP/roles"
+          for role in $ROLES; do
+            var="${role}_key"
+            tag="$role-${!var}-r$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            docker tag "$IMAGE:$role" "$IMAGE:$tag"
             docker push "$IMAGE:$tag"
+            docker push "$IMAGE:$role"
+            echo "Published $IMAGE:$role" >> "$GITHUB_STEP_SUMMARY"
           done
-          echo "Published $IMAGE:latest and $IMAGE:streamlink-$VERSION" >> "$GITHUB_STEP_SUMMARY"
-      - name: Commit the published version and lockfile
-        if: success() && steps.upload.outcome == 'success' && steps.resolve.outputs.changed == 'true' && github.ref == 'refs/heads/main'
+      - name: Commit published Streamlink pin and lockfile
+        if: success() && steps.resolve.outputs.changed == 'true' && github.ref == 'refs/heads/main'
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -- pyproject.toml uv.lock
-          git commit -m "chore: sync Streamlink $VERSION after GHCR publication"
+          git commit -m "chore: sync Streamlink $(python3 scripts/version.py) after GHCR publication"
           git push origin HEAD:main
 
   retention:
@@ -98,7 +127,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts
-      - name: Retain three build artifacts and three recorder images
+      - name: Retain three build artifacts and three images per role
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/retention.py --apply

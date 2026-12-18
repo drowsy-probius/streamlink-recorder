@@ -2,8 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 image=${IMAGE:-ghcr.io/drowsy-probius/streamlink-recorder}
-./build.sh
-./test-run.sh "$image:latest"
-version=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$image:latest")
-docker push "$image:streamlink-$version"
-docker push "$image:latest"
+if (( !$# )); then set -- dashboard worker; fi
+./build.sh "$@"
+./test-run.sh "$@"
+for role in "$@"; do docker push "$image:$role"; done

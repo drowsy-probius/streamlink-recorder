@@ -64,7 +64,7 @@ def test_fresh_database_migrates_to_head(tmp_path: Path) -> None:
     store = Store(path)
     columns = {row["name"] for row in store.read("PRAGMA table_info(jobs)")}
     assert "proxy" in columns
-    assert store.read("SELECT version_num FROM alembic_version") == [{"version_num": "0004"}]
+    assert store.read("SELECT version_num FROM alembic_version") == [{"version_num": "0005"}]
     assert store.read("SELECT * FROM recordings") == []
     assert store.jobs() == []
 
@@ -75,7 +75,7 @@ def test_dashboard_persists_and_hides_headers(tmp_path: Path, monkeypatch: pytes
     path = tmp_path / "test.env"
     path.write_text("COOKIE=private-canary\n")
     store = Store(db)
-    api = create_app(store, Supervisor(store)).test_client()
+    api = create_app(store).test_client()
     assert api.get("/").status_code == 200
     assert api.get("/api/state").json["jobs"] == []
     provider_data = {"name": "test", "language": "python", "script": script, "env_file": str(path)}
@@ -135,7 +135,7 @@ def test_dashboard_persists_and_hides_headers(tmp_path: Path, monkeypatch: pytes
 
 def test_saved_job_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store = Store(tmp_path / "db.sqlite3")
-    api = create_app(store, Supervisor(store)).test_client()
+    api = create_app(store).test_client()
     job = api.post("/api/jobs", json={"url": "https://example.org", "proxy": "http://proxy2:8888"}).json
 
     def fake_run(command: list[str], **_options: Any) -> subprocess.CompletedProcess[bytes]:
@@ -185,7 +185,7 @@ def test_two_simultaneous_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.delenv("DISCORD_WEBHOOK", raising=False)
     store = Store(tmp_path / "db.sqlite3")
     sup = Supervisor(store)
-    client = create_app(store, sup).test_client()
+    client = create_app(store).test_client()
     script = "import json, os; print(json.dumps({'Cookie': os.environ['COOKIE']}))"
     path = tmp_path / "stream.env"
     path.write_text("COOKIE=private-canary\n")
@@ -278,6 +278,8 @@ def test_interrupted_queue_recovers(tmp_path: Path) -> None:
         {"name": "test", "id": 1, "encoder": "libx264", "options": "", "device": "", "keep_ts": 0}, ts
     )
     store.write("UPDATE conversions SET state='converting'")
+    assert Store(db).read("SELECT state FROM conversions") == [{"state": "converting"}]
+    store.recover_queue()
     assert Store(db).read("SELECT state FROM conversions") == [{"state": "queued"}]
 
 

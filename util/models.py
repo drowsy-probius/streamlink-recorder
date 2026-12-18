@@ -70,3 +70,11 @@ class Favicon(Base):
     image: Mapped[bytes]
     mime: Mapped[str] = mapped_column(Text)
     expires: Mapped[int] = mapped_column(Integer)
+
+
+class WorkerStatus(Base):
+    __tablename__ = "worker_status"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    updated: Mapped[int] = mapped_column(Integer)
+    version: Mapped[str] = mapped_column(Text)
+    statuses: Mapped[str] = mapped_column(Text)

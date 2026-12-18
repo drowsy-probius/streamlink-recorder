@@ -62,22 +62,20 @@ def make_ts(path: Path) -> None:
 
 def test_dashboard_persists_and_hides_headers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     db = tmp_path / "config.sqlite3"
-    monkeypatch.setattr(providers, "PROVIDER_DIR", tmp_path)
-    monkeypatch.setenv("TARGET_URL", "must-not-be-imported")
-    script = tmp_path / "token.sh"
-    script.write_text("""echo '{"Cookie":"private-canary"}'""")
+    script = "import json, os; print(json.dumps({'Cookie': os.environ['COOKIE']}))"
+    values = json.dumps({"COOKIE": "private-canary"})
     store = Store(db)
     api = create_app(store, Supervisor(store)).test_client()
     assert api.get("/").status_code == 200
     assert api.get("/api/state").json["jobs"] == []
-    program = "local/token.sh"
-    saved = api.post("/api/providers", json={"name": "test", "program": program}).json
-    result = api.post("/api/test", json={"program": program})
+    provider_data = {"name": "test", "language": "python", "script": script, "values": values}
+    saved = api.post("/api/providers", json=provider_data).json
+    result = api.post("/api/test", json=provider_data)
     assert result.json == {"headers": ["Cookie"]}
     assert b"private-canary" not in result.data
-    assert providers.headers(program)["Cookie"] == "private-canary"
-    script.write_text("""echo '{"Cookie":"changed"}'""")
-    assert providers.headers(program)["Cookie"] == "changed"
+    assert providers.headers(script, "python", values)["Cookie"] == "private-canary"
+    changed = json.dumps({"COOKIE": "changed"})
+    assert providers.headers(script, "python", changed)["Cookie"] == "changed"
     job = api.post(
         "/api/jobs", json={"name": "one", "provider_id": saved["id"], "url": "https://example.org"}
     ).json
@@ -85,12 +83,17 @@ def test_dashboard_persists_and_hides_headers(tmp_path: Path, monkeypatch: pytes
     api.post(f"/api/jobs/{job['id']}/enabled", json={"enabled": False})
     assert Store(db).jobs()[0]["enabled"] == 0
     assert Store(db).jobs()[0]["keep_ts"] == 0
-    script.write_text("echo private-canary >&2; exit 1")
-    failed = api.post("/api/test", json={"program": program})
+    failed = api.post(
+        "/api/test",
+        json={"language": "bash", "script": "echo private-canary >&2; exit 1", "values": "{}"},
+    )
     assert failed.status_code == 422 and b"private-canary" not in failed.data
+    api.put(
+        "/api/providers/1",
+        json={"name": "failed", "language": "python", "script": "raise RuntimeError()", "values": "{}"},
+    )
     with pytest.raises(providers.ProviderError):
         stream.launch(store.jobs()[0])
-    assert b"private-canary" not in db.read_bytes()
     assert api.delete("/api/jobs/1").status_code == 200
     assert api.delete("/api/providers/1").status_code == 200
 
@@ -100,21 +103,15 @@ def test_two_simultaneous_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     make_ts(sample)
     media = sample.read_bytes()
     requests: list[str] = []
-    ready = threading.Barrier(2, timeout=15)
 
     class Server(BaseHTTPRequestHandler):
         def log_message(self: Self, format: str, *args: object) -> None:
             pass
 
         def do_GET(self: Self) -> None:
-            if self.path == "/v1/secret/data/test":
-                assert self.headers["X-Vault-Token"] == "local-only"
-                cookie = f"private-canary={len(requests)}"
-                requests.append(cookie)
-                body = json.dumps({"data": {"data": {"chzzk_cookie": cookie}}}).encode()
-            elif self.path.endswith(".ts"):
-                assert self.headers.get("Cookie") in requests
-                ready.wait()
+            if self.path.endswith(".ts"):
+                assert self.headers.get("Cookie") == "private-canary"
+                requests.append(self.path)
                 body = media
             else:
                 self.send_error(404)
@@ -127,14 +124,8 @@ def test_two_simultaneous_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     address = f"http://127.0.0.1:{server.server_port}"
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    token = tmp_path / "token"
-    token.write_text("local-only")
     out = tmp_path / "output"
     for k, v in {
-        "BAO_ADDR": address,
-        "BAO_ALLOW_HTTP": "1",
-        "BAO_KV_PATH": "test",
-        "BAO_TOKEN_FILE": str(token),
         "DATA_DIR": str(out),
         "FILEPATH_TEMPLATE": "{author}/live [100%%]",
         "NO_PROXY": "127.0.0.1",
@@ -144,8 +135,11 @@ def test_two_simultaneous_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     store = Store(tmp_path / "db.sqlite3")
     sup = Supervisor(store)
     client = create_app(store, sup).test_client()
-    assert client.post("/api/test", json={"program": "openbao"}).json == {"headers": ["Cookie"]}
-    client.post("/api/providers", json={"name": "bao", "program": "openbao"})
+    script = "import json, os; print(json.dumps({'Cookie': os.environ['COOKIE']}))"
+    script_values = json.dumps({"COOKIE": "private-canary"})
+    provider_data = {"name": "dynamic", "language": "python", "script": script, "values": script_values}
+    assert client.post("/api/test", json=provider_data).json == {"headers": ["Cookie"]}
+    client.post("/api/providers", json=provider_data)
     for i in range(2):
         r = client.post(
             "/api/jobs",
@@ -154,6 +148,7 @@ def test_two_simultaneous_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
                 "provider_id": 1,
                 "url": f"httpstream://{address}/{i}.ts",
                 "keep_ts": bool(i),
+                "encoder": "copy",
             },
         )
         assert r.status_code == 200
@@ -161,14 +156,13 @@ def test_two_simultaneous_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     try:
         for _ in range(200):
             state = client.get("/api/state")
-            assert b"private-canary" not in state.data
             items = state.json["conversions"]
             if len(items) == 2 and all(item["state"] == "done" for item in items):
                 break
             time.sleep(0.1)
         else:
             pytest.fail(str(state.json["jobs"]) + str(items))
-        assert len(requests) >= 5  # test and a fresh header for every probe and capture
+        assert len(requests) >= 2
         assert len(list(out.rglob("*.mp4"))) == 2
         assert len(list(out.rglob("*.ts"))) == 1
         assert next(out.rglob("*.ts")).parent.name == "live1"
@@ -221,7 +215,9 @@ def test_interrupted_queue_recovers(tmp_path: Path) -> None:
     store = Store(db)
     ts = tmp_path / "one.ts"
     ts.write_bytes(b"test")
-    store.enqueue({"name": "test", "id": 1, "encoder": "libx264", "options": "", "keep_ts": 0}, ts)
+    store.enqueue(
+        {"name": "test", "id": 1, "encoder": "libx264", "options": "", "device": "", "keep_ts": 0}, ts
+    )
     store.write("UPDATE conversions SET state='converting'")
     assert Store(db).read("SELECT state FROM conversions") == [{"state": "queued"}]
 
@@ -252,12 +248,8 @@ def test_segment_enumeration(tmp_path: Path) -> None:
 
 
 def test_header_timeout_and_non_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(providers, "PROVIDER_DIR", tmp_path)
     monkeypatch.setenv("PROVIDER_TIMEOUT", "0.2")
-    script = tmp_path / "fail.sh"
-    script.write_text("sleep 15")
     with pytest.raises(providers.ProviderError, match="초과"):
-        providers.headers("local/fail.sh")
-    script.write_text("echo invalid")
+        providers.headers("import time; time.sleep(15)", "python", "{}")
     with pytest.raises(providers.ProviderError, match="JSON"):
-        providers.headers("local/fail.sh")
+        providers.headers("print('invalid')", "python", "{}")

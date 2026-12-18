@@ -14,7 +14,7 @@ RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.li
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --gid 1000 abc \
  && useradd --uid 1000 --gid 1000 -m abc \
- && install -d -o abc -g abc /data /plugins /config /providers
+ && install -d -o abc -g abc /data /plugins /config
 
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
@@ -31,7 +31,6 @@ LABEL org.opencontainers.image.source="https://github.com/drowsy-probius/streaml
 COPY --from=web /build/app.js /build/index.html /build/style.css /app/web/
 COPY entrypoint.py /app/
 COPY util/ /app/util/
-COPY examples/openbao_headers.py /app/examples/
 USER 1000:1000
 WORKDIR /data
 VOLUME ["/data", "/plugins", "/config"]

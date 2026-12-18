@@ -9,7 +9,7 @@ from flask import Flask, Response, jsonify, request
 from waitress import serve
 
 from util import providers
-from util.convert import DEVICE, ENCODERS, tuning
+from util.convert import ENCODERS, tuning
 from util.recorder import Supervisor
 from util.store import Store
 
@@ -65,28 +65,36 @@ def create_app(store: Store, supervisor: Supervisor) -> Flask:
         return jsonify(
             jobs=jobs,
             providers=store.read("SELECT * FROM providers ORDER BY id"),
-            programs=list(providers.available()),
             encoders=ENCODERS,
             conversions=queue,
             streamlink=version("streamlink"),
-            device=DEVICE if os.access(DEVICE, os.R_OK | os.W_OK) else None,
         )
 
     @app.post("/api/providers")
     @app.put("/api/providers/<int:key>")
     def save_provider(key: int | None = None) -> Response:
         data = request.get_json()
-        program = data["program"]
-        name = data.get("name", "").strip() or program
+        name = data.get("name", "").strip() or "인증 스크립트"
+        language = data.get("language", "python")
+        script = data.get("script", "")
+        values = data.get("values", "{}")
+        providers.variables(values)
         if key is None:
-            key = store.write("INSERT INTO providers(name,program) VALUES(?,?)", (name, program))
+            key = store.write(
+                "INSERT INTO providers(name,program,language,script,values_json) VALUES(?,'',?,?,?)",
+                (name, language, script, values),
+            )
         else:
-            store.write("UPDATE providers SET name=?,program=? WHERE id=?", (name, program, key))
+            store.write(
+                "UPDATE providers SET name=?,language=?,script=?,values_json=? WHERE id=?",
+                (name, language, script, values, key),
+            )
         return jsonify(id=key)
 
     @app.post("/api/test")
     def test() -> Response:
-        result = providers.headers(request.get_json()["program"])
+        data = request.get_json()
+        result = providers.headers(data.get("script"), data.get("language"), data.get("values"))
         return jsonify(headers=list(result))
 
     @app.post("/api/jobs")
@@ -104,17 +112,19 @@ def create_app(store: Store, supervisor: Supervisor) -> Flask:
             data.get("provider_id") or None,
             encoder,
             options,
+            data.get("device", "").strip(),
             bool(data.get("keep_ts")),
         )
         if key is None:
             key = store.write(
-                """INSERT INTO jobs(name,url,quality,provider_id,encoder,options,keep_ts)
-                                 VALUES(?,?,?,?,?,?,?)""",
+                """INSERT INTO jobs(name,url,quality,provider_id,encoder,options,device,keep_ts)
+                                 VALUES(?,?,?,?,?,?,?,?)""",
                 args,
             )
         else:
             store.write(
-                """UPDATE jobs SET name=?,url=?,quality=?,provider_id=?,encoder=?,options=?,keep_ts=? WHERE id=?""",
+                """UPDATE jobs SET name=?,url=?,quality=?,provider_id=?,encoder=?,options=?,device=?,keep_ts=?
+                   WHERE id=?""",
                 (*args, key),
             )
         return jsonify(id=key)
@@ -144,8 +154,8 @@ def create_app(store: Store, supervisor: Supervisor) -> Flask:
             settings = job if job and job["encoder"] != "off" else row
             db.execute(
                 """UPDATE conversions SET state='queued',message='',progress=0,
-                          encoder=?,options=?,keep_ts=? WHERE id=?""",
-                (settings["encoder"], settings["options"], settings["keep_ts"], key),
+                          encoder=?,options=?,device=?,keep_ts=? WHERE id=?""",
+                (settings["encoder"], settings["options"], settings["device"], settings["keep_ts"], key),
             )
         return jsonify(ok=True)
 

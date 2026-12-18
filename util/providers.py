@@ -1,36 +1,15 @@
-"""Trusted, operator-supplied header programs. No shell or credentials in command arguments."""
+"""Execute dashboard-managed header scripts and return their JSON output."""
 
 import json
 import os
 import signal
 import subprocess
 import sys
-from pathlib import Path
 from typing import Any
-
-PROVIDER_DIR = Path(os.getenv("PROVIDER_DIR", "/providers"))
-OPENBAO = Path(__file__).resolve().parents[1] / "examples" / "openbao_headers.py"
 
 
 class ProviderError(Exception):
     pass
-
-
-def available() -> dict[str, list[str]]:
-    programs = {"openbao": [sys.executable, str(OPENBAO)]}
-    for path in sorted(PROVIDER_DIR.glob("*")):
-        if path.name.startswith(".") or not path.is_file():
-            continue
-        if path.suffix == ".py":
-            command = [sys.executable, str(path)]
-        elif path.suffix == ".sh":
-            command = ["/bin/bash", str(path)]
-        elif os.access(path, os.X_OK):
-            command = [str(path)]
-        else:
-            continue
-        programs["local/" + path.name] = command
-    return programs
 
 
 def stop_process(proc: subprocess.Popen[Any] | None, grace: float = 3) -> None:
@@ -38,46 +17,89 @@ def stop_process(proc: subprocess.Popen[Any] | None, grace: float = 3) -> None:
         return
     if proc.poll() is None:
         try:
-            os.killpg(proc.pid, signal.SIGTERM if grace else signal.SIGKILL)
+            if hasattr(os, "killpg"):
+                os.killpg(proc.pid, signal.SIGTERM if grace else signal.SIGKILL)
+            elif grace:
+                proc.terminate()
+            else:
+                proc.kill()
         except ProcessLookupError:
             pass
         try:
             proc.wait(timeout=grace or 2)
         except subprocess.TimeoutExpired:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
+                if hasattr(os, "killpg"):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                else:
+                    proc.kill()
             except ProcessLookupError:
                 pass
             proc.wait()
 
 
-def headers(program: str | None) -> dict[str, str]:
-    if not program:
-        return {}
-    command = available().get(program)
-    if not command:
-        raise ProviderError("등록한 스크립트 파일을 찾을 수 없습니다.")
+def variables(source: str) -> dict[str, str]:
     try:
-        with subprocess.Popen(
+        result = json.loads(source or "{}")
+    except ValueError:
+        raise ProviderError("스크립트 값은 JSON 객체여야 합니다.") from None
+    if not isinstance(result, dict) or any(
+        not isinstance(k, str) or not isinstance(v, str) for k, v in result.items()
+    ):
+        raise ProviderError("스크립트 값은 문자열 키와 문자열 값으로 구성해야 합니다.")
+    return result
+
+
+def headers(script: str | None, language: str | None, values: str | None) -> dict[str, str]:
+    if not script:
+        return {}
+    commands = {"python": [sys.executable, "-I", "-B", "-"], "bash": ["/bin/bash", "-s"]}
+    command = commands.get(language or "python")
+    if command is None:
+        raise ProviderError("지원하지 않는 스크립트 언어입니다.")
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key.upper()
+        in {
+            "PATH",
+            "SYSTEMROOT",
+            "WINDIR",
+            "TEMP",
+            "TMP",
+            "LANG",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "NO_PROXY",
+        }
+    }
+    env.setdefault("HOME", "/tmp")
+    env.setdefault("LANG", "C.UTF-8")
+    env.update(variables(values or "{}"))
+    proc: subprocess.Popen[bytes] | None = None
+    try:
+        proc = subprocess.Popen(
             command,
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stdin=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=env,
             start_new_session=True,
-        ) as proc:
-            try:
-                output, _ = proc.communicate(timeout=float(os.getenv("PROVIDER_TIMEOUT", "12")))
-            except subprocess.TimeoutExpired:
-                stop_process(proc, 0)
-                raise ProviderError("스크립트 실행 시간이 초과됐습니다.") from None
-            if proc.returncode:
-                raise ProviderError(f"스크립트 실행 실패 (종료 코드 {proc.returncode})")
+        )
+        try:
+            output, _ = proc.communicate(script.encode(), timeout=float(os.getenv("PROVIDER_TIMEOUT", "12")))
+        except subprocess.TimeoutExpired:
+            stop_process(proc, 0)
+            raise ProviderError("스크립트 실행 시간이 초과됐습니다.") from None
+        if proc.returncode:
+            raise ProviderError(f"스크립트 실행 실패 (종료 코드 {proc.returncode})")
         result = json.loads(output)
         if (
             not isinstance(result, dict)
             or not result
             or any(
-                not key
+                not isinstance(key, str)
+                or not key
                 or not isinstance(value, str)
                 or not value
                 or "\r" in key + value
@@ -89,3 +111,5 @@ def headers(program: str | None) -> dict[str, str]:
         return result
     except (ValueError, OSError, TypeError):
         raise ProviderError("스크립트가 HTTP 헤더 JSON을 반환하지 않았습니다.") from None
+    finally:
+        stop_process(proc)

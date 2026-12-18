@@ -87,6 +87,12 @@
               id="options"
               spellcheck="false"
           /></label>
+          <label id="device-label"
+            >하드웨어 장치 경로 (선택)<input
+              name="device"
+              id="device"
+              placeholder="Compose에서 연결한 장치 경로"
+          /></label>
           <label class="check" id="keep-label"
             ><input type="checkbox" name="keep_ts" /> 원본 TS 보존</label
           >
@@ -106,14 +112,10 @@
       <form id="provider-form">
         <h2 id="provider-title">인증 스크립트 등록</h2>
         <label>표시 이름<input name="name" placeholder="치지직 쿠키" /></label>
-        <label
-          >실행할 스크립트<select name="program" id="program"></select
-        ></label>
-        <p>
-          내장 OpenBao는 기본적으로 <code>chzzk_cookie</code> 값을 읽습니다.
-          직접 작성한 스크립트는 <code>/providers</code>에 마운트하면 목록에
-          나타납니다.
-        </p>
+        <label>언어<select name="language" id="language"><option value="python">Python</option><option value="bash">Bash</option></select></label>
+        <label>스크립트<textarea name="script" id="script" rows="10" spellcheck="false" placeholder="환경 변수로 값을 읽고 HTTP 헤더 JSON을 표준 출력으로 반환"></textarea></label>
+        <label>스크립트 값 (JSON)<textarea name="values" id="values" rows="5" spellcheck="false">{}</textarea></label>
+        <p>등록한 값은 스크립트의 환경 변수로 전달됩니다. 테스트 결과에는 헤더 이름만 표시합니다.</p>
         <button type="button" id="test">테스트 실행</button>
         <output id="test-result" aria-live="polite"></output>
         <div class="actions">

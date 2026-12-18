@@ -1,7 +1,9 @@
 interface Provider {
   id: number;
   name: string;
-  program: string;
+  language: string;
+  script: string;
+  values_json: string;
 }
 interface Status {
   state: string;
@@ -22,6 +24,7 @@ interface Job {
   enabled: number;
   encoder: string;
   options: string;
+  device: string;
   keep_ts: number;
   status: Status;
 }
@@ -41,10 +44,8 @@ interface State {
   jobs: Job[];
   providers: Provider[];
   conversions: Conversion[];
-  programs: string[];
   encoders: Record<string, string>;
   streamlink: string;
-  device: string | null;
 }
 const labels: Record<string, string> = {
   recording: "녹화 중",
@@ -72,8 +73,11 @@ const jobForm = el<HTMLFormElement>("job-form"),
   providerForm = el<HTMLFormElement>("provider-form");
 const encoder = el<HTMLSelectElement>("encoder"),
   options = el<HTMLInputElement>("options");
-const program = el<HTMLSelectElement>("program"),
-  provider = el<HTMLSelectElement>("provider-select");
+const language = el<HTMLSelectElement>("language"),
+  script = el<HTMLTextAreaElement>("script"),
+  values = el<HTMLTextAreaElement>("values"),
+  provider = el<HTMLSelectElement>("provider-select"),
+  device = el<HTMLInputElement>("device");
 const keep = jobForm.elements.namedItem("keep_ts") as HTMLInputElement;
 let state: State,
   editing: number | undefined,
@@ -244,9 +248,15 @@ function conversionRow(c: Conversion): HTMLElement {
     metric,
   );
 }
-async function testScript(id: string): Promise<string> {
+async function testScript(
+  scriptSource: string,
+  scriptLanguage: string,
+  scriptValues: string,
+): Promise<string> {
   const result = await api<{ headers: string[] }>("test", "POST", {
-    program: id,
+    script: scriptSource,
+    language: scriptLanguage,
+    values: scriptValues,
   });
   return "조회 성공 · " + result.headers.join(", ") + " (값 숨김)";
 }
@@ -254,12 +264,12 @@ function providerRow(p: Provider): HTMLElement {
   return row(
     p.name,
     "",
-    p.program === "openbao" ? "내장 OpenBao" : p.program,
+    p.language === "python" ? "Python" : "Bash",
     state.jobs.filter((j: Job): boolean => j.provider_id === p.id).length +
       "개 작업 연결",
     [
       button("테스트", async (): Promise<void> =>
-        toast(await testScript(p.program)),
+        toast(await testScript(p.script, p.language, p.values_json)),
       ),
       button("편집", (): void => editProvider(p)),
       button(
@@ -282,11 +292,7 @@ async function refresh(): Promise<void> {
     const { jobs, providers, conversions } = data;
     el("connection").textContent = "● 연결됨";
     el("connection").className = "badge online";
-    el("environment").textContent =
-      "Streamlink " +
-      data.streamlink +
-      "  ·  " +
-      (data.device || "DRI 장치 미연결");
+    el("environment").textContent = "Streamlink " + data.streamlink;
     el("total").textContent = String(jobs.length);
     el("active").textContent = String(
       jobs.filter((j: Job): boolean => j.status.state === "recording").length,
@@ -318,7 +324,7 @@ async function refresh(): Promise<void> {
         : [
             empty(
               "등록된 스크립트가 없습니다",
-              "OpenBao 또는 마운트한 스크립트를 등록하세요.",
+              "필요한 헤더를 JSON으로 출력하는 스크립트를 등록하세요.",
             ),
           ]),
     );
@@ -341,6 +347,7 @@ async function refresh(): Promise<void> {
 function policy(): void {
   const off = encoder.value === "off";
   el("opts-label").hidden = off || encoder.value === "copy";
+  el("device-label").hidden = !encoder.value.endsWith("_vaapi") && !encoder.value.endsWith("_qsv");
   el("keep-label").hidden = off;
   el("policy").textContent = off
     ? "녹화 파일을 TS로 저장합니다."
@@ -367,6 +374,7 @@ function editJob(j?: Job): void {
   encoder.value = j?.encoder || "libx264";
   options.value = j?.options ?? state.encoders[encoder.value];
   keep.checked = !!j?.keep_ts;
+  device.value = j?.device || "";
   if (j) {
     for (const k of ["name", "url", "quality"] as const)
       (jobForm.elements.namedItem(k) as HTMLInputElement).value = j[k];
@@ -384,14 +392,10 @@ function editProvider(p?: Provider): void {
     ? "인증 스크립트 편집"
     : "인증 스크립트 등록";
   el("test-result").textContent = "";
-  program.replaceChildren(
-    ...state.programs.map(
-      (s: string): HTMLOptionElement =>
-        new Option(s === "openbao" ? "OpenBao · 내장" : s, s),
-    ),
-  );
   if (p) {
-    program.value = p.program;
+    language.value = p.language;
+    script.value = p.script;
+    values.value = p.values_json;
     (providerForm.elements.namedItem("name") as HTMLInputElement).value =
       p.name;
   }
@@ -416,24 +420,23 @@ encoder.onchange = (): void => {
   policy();
 };
 keep.onchange = policy;
-program.onchange = (): void => {
-  el("test-result").textContent = "";
-};
 el("test").onclick = async (): Promise<void> => {
   el("test-result").textContent = "조회 중…";
   try {
-    el("test-result").textContent = await testScript(program.value);
+    el("test-result").textContent = await testScript(
+      script.value,
+      language.value,
+      values.value,
+    );
   } catch (e) {
     el("test-result").textContent =
       e instanceof Error ? e.message : "테스트 실패";
   }
 };
 function save(form: HTMLFormElement, path: string, id?: number): void {
-  const data = Object.fromEntries(new FormData(form));
-  change(path + (id ? "/" + id : ""), id ? "PUT" : "POST", {
-    ...data,
-    keep_ts: keep.checked,
-  }).catch((e: Error): void => {
+  const data: Record<string, unknown> = Object.fromEntries(new FormData(form));
+  if (form === jobForm) data.keep_ts = keep.checked;
+  change(path + (id ? "/" + id : ""), id ? "PUT" : "POST", data).catch((e: Error): void => {
     window.alert(e.message);
   });
 }

@@ -1,34 +1,23 @@
-version: "3"
 services:
-  twitch-hanryang1125:
-    image: k123s456h/streamlink-recorder:latest
-    container_name: twitch-hanryang1125
-    networks:
-      - streamlink
-    shm_size: "4gb"
-    deploy:
-      resources:
-        limits:
-          cpus: "2"
-          memory: 8G
-    user: 1000:1000
+  recorder:
+    image: ghcr.io/drowsy-probius/streamlink-recorder:latest
+    container_name: streamlink-recorder
+    user: "1000:1000"
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 35s
+    ports:
+      - "8080:8080"
     environment:
-      - TARGET_URL=https://www.twitch.tv/hanryang1125
-      - TARGET_STREAM=best
-      - STREAMLINK_ARGS=--twitch-api-header=Authorization=OAuth abcdefghijklmnopqrstuvwxyz0123
-      - FFMPEG_SEGMENT_SIZE=690
+      TZ: Asia/Seoul
+      FFMPEG_SEGMENT_SIZE: "690"
+      DISCORD_WEBHOOK: "${DISCORD_WEBHOOK:-}"
     volumes:
-      - /your/storage/path/videos:/data
-      - /your/storage/path/logs/twitch-hanryang1125:/log
+      - ./config:/config
+      - ./data:/data
       - /etc/localtime:/etc/localtime:ro
     logging:
-      driver: "json-file"
+      driver: json-file
       options:
         max-file: "5"
         max-size: "10m"
-    restart: unless-stopped
-
-networks:
-  streamlink:
-    name: streamlink
-    external: true

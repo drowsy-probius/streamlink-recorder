@@ -19,7 +19,7 @@ class StreamError(Exception):
 
 def arguments(job: dict[str, Any], probe: bool) -> list[str]:
     args = ["--no-config", "--plugin-dir", "/plugins", "--http-timeout", "15"]
-    for key, value in headers(job.get("program")).items():
+    for key, value in headers(job.get("script"), job.get("language"), job.get("values_json")).items():
         args += ["--http-header", f"{key}={value}"]
     args += ["--json" if probe else "--stdout", "--", job["url"]]
     if not probe:
@@ -29,11 +29,7 @@ def arguments(job: dict[str, Any], probe: bool) -> list[str]:
 
 def launch(job: dict[str, Any], probe: bool = False) -> subprocess.Popen[bytes]:
     payload = json.dumps(arguments(job, probe)).encode()
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if not k.startswith(("BAO_", "VAULT_")) and k not in ("DISCORD_WEBHOOK",)
-    }
+    env = {k: v for k, v in os.environ.items() if k != "DISCORD_WEBHOOK"}
     proc = subprocess.Popen(
         [sys.executable, WORKER],
         stdin=subprocess.PIPE,

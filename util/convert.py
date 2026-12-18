@@ -47,7 +47,6 @@ TUNING = {
     "-threads",
     "-bf",
 }
-DEVICE = os.getenv("DRI_DEVICE", "/dev/dri/renderD128")
 
 
 def tuning(options: str) -> list[str]:
@@ -59,19 +58,16 @@ def tuning(options: str) -> list[str]:
     return parts
 
 
-def ffmpeg_command(src: Path, temp: Path, encoder: str, options: str) -> list[str]:
+def ffmpeg_command(src: Path, temp: Path, encoder: str, options: str, device: str = "") -> list[str]:
     command = ["ffmpeg", "-nostdin", "-n", "-loglevel", "error", "-nostats", "-xerror", "-progress", "pipe:1"]
-    if encoder.endswith("_vaapi"):
-        command += ["-vaapi_device", DEVICE]
+    if encoder.endswith("_vaapi") and device:
+        command += ["-vaapi_device", device]
     if encoder.endswith("_qsv"):
-        command += [
-            "-init_hw_device",
-            f"vaapi=va:{DEVICE}",
-            "-init_hw_device",
-            "qsv=hw@va",
-            "-filter_hw_device",
-            "hw",
-        ]
+        if device:
+            command += ["-init_hw_device", f"vaapi=va:{device}", "-init_hw_device", "qsv=hw@va"]
+        else:
+            command += ["-init_hw_device", "qsv=hw"]
+        command += ["-filter_hw_device", "hw"]
     command += ["-i", str(src), "-map", "0:v:0?", "-map", "0:a?"]
     if encoder == "copy":
         command += ["-c", "copy"]
@@ -140,7 +136,7 @@ def convert(
     duration, video, audio = probe(src)
     if duration <= 0 or not (audio or video):
         raise ValueError("empty recording")
-    cmd = ffmpeg_command(src, temp, row["encoder"], row["options"])
+    cmd = ffmpeg_command(src, temp, row["encoder"], row["options"], row.get("device", ""))
     temp.unlink(missing_ok=True)  # interrupted partial for this queue item
     proc = None
     try:

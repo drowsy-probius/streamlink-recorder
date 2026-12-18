@@ -3,8 +3,6 @@
 !entrypoint.py
 !util/
 !util/*.py
-!examples/
-!examples/openbao_headers.py
 !pyproject.toml
 !uv.lock
 !web/

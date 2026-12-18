@@ -93,7 +93,8 @@ small {
 }
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   border-radius: 8px;
   border: 1px solid #cfd7e5;
@@ -286,12 +287,17 @@ label {
   margin: 0 0 15px;
 }
 input,
-select {
+select,
+textarea {
   display: block;
   width: 100%;
   font-weight: 400;
   font-size: 14px;
   margin-top: 7px;
+}
+textarea {
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
 }
 .pair {
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);

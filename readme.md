@@ -1,103 +1,47 @@
-# streamlink recorder docker
+# Streamlink Recorder
 
-[한국어](./readme.ko.md)
+[한국어 사용 설명서](readme.ko.md) · [Image workflow](.github/workflows/image.yml)
 
-## Quick Start
+Run multiple independent Streamlink recording jobs in one Linux container. The Korean dashboard manages jobs, header providers, live recording progress and an FFmpeg conversion queue. SQLite persists configuration and pending conversions.
 
-```bash
-docker run --rm \
-  --name twitch-hanryang1125 \
-  -e TARGET_URL=https://www.twitch.tv/hanryang1125 \
-  -e TARGET_STREAM=best \
-  -e STREAMLINK_ARGS=--twitch-api-header=Authorization=OAuth abcdefghijklmnopqrstuvwxyz0123 \
-  -e FFMPEG_SEGMENT_SIZE=690 \
-  -e DISCORD_WEBHOOK=https://... \
-  -e HTTP_PROXY=http://localhost:8888 \
-  -e HTTPS_PROXY=http://localhost:8888 \
-  --user 1000:1000 \
-  -v ./data:/data \
-  -v ./log/twitch-hanryang1125:/log \
-  -v /etc/localtime:/etc/localtime:ro \
-  streamlink-recorder
-```
+## Run
 
 ```bash
-# use development stage build
-docker run --rm \
-  --name chzzk-funzinnu \
-  -e STREAMLINK_GITHUB=https://github.com/fml09/streamlink \
-  -e TARGET_URL=https://chzzk.naver.com/live/7d4157ae4fddab134243704cab847f23 \
-  -e TARGET_STREAM=best \
-  -e FFMPEG_SEGMENT_SIZE=690 \
-  --user 1000:1000 \
-  -v ./data:/data \
-  -v ./log/chzzk-funzinnu:/log \
-  -v /etc/localtime:/etc/localtime:ro \
-  streamlink-recorder
+mkdir -p config data providers
+docker run -d --name recorder --restart unless-stopped --stop-timeout 35 \
+  -p 127.0.0.1:8080:8080 \
+  -v "$PWD/config:/config" -v "$PWD/data:/data" \
+  -v "$PWD/providers:/providers:ro" \
+  ghcr.io/drowsy-probius/streamlink-recorder:latest
 ```
 
-## environment variables
+The container runs as UID/GID 1000 and listens on `0.0.0.0:8080`. Give that user write access to the config and data directories. If the package is private, sign in with `docker login ghcr.io` and a token with package read access. Use the command above for this release. The existing Compose file targets the previous single-channel image.
 
-- TARGET_URL
+**There is no dashboard or API authentication.** Keep access limited to trusted operators. Anyone with access can edit jobs and direct provider headers to arbitrary URLs. Avoid secrets in job names and URLs. Open [the dashboard](http://127.0.0.1:8080) and add a job. Active jobs reconnect after edits.
 
-A URL to attempt to download streams from. Same as the argument `URL` of streamlink cli.
+## Dynamic authentication
 
-- TARGET_STREAM
+Mount trusted Python, Bash or executable files in `/providers`. Register a script by name in the dashboard and assign it to a job. Return a JSON object mapping HTTP header names to strings on stdout. Tests show header names only. Scripts run on each probe and before recording or reconnecting. Active streams continue with their existing connection.
 
-A stream to download. Same as the argument `STREAM` of streamlink cli.
+The [OpenBao provider](examples/openbao_headers.py) reads the latest `chzzk_cookie` string as a Cookie header. Set `BAO_ADDR`, `BAO_KV_PATH` and mount a read-only token at `/run/secrets/bao_token`. Defaults are KV v2, mount `secret`, and a 12-second script timeout. See the Korean guide for overrides. A separate service renews the upstream cookie.
 
-`default: best`
+## Storage and encoding
 
-- STREAMLINK_GITHUB
+Each completed TS segment becomes a sibling MP4. By default the app deletes the TS **only after successful conversion and duration and track checks**. Select **원본 TS 보존** to retain the original. Conversion failures and name collisions preserve the original. Remuxing saves CPU but generally does little to reduce file size.
 
-If set the container installs streamlink from the given github repository. For example: `https://github.com/fml09/streamlink`
+For VA-API or Intel QSV pass `--device /dev/dri:/dev/dri --group-add "$(stat -c %g /dev/dri/renderD128)"`. Select the encoder in the job editor. The default is software H.264. NVIDIA NVENC needs the NVIDIA Container Toolkit and the video driver capability.
 
-`default: None`
+## Development
 
-- STREAMLINK_COMMIT
+Python 3.13 dependencies are pinned in `uv.lock`. Install FFmpeg and ffprobe for integration tests.
 
-If set the container installs given commit version from streamlink github. For example: `refs/pull/PULL-REQUEST-ID/head`, `eb3decaf4d6a0081e71262e9ca0599e43aa26456`,
+```bash
+uv sync --locked
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked pytest -q
+./build.sh
+./test-run.sh
+```
 
-`default: None`
-
-- STREAMLINK_VERSION
-
-If set the container installs given streamlink version from pip repository.
-
-`default: None`
-
-If all variables (`STREAMLINK_GITHUB`, `STREAMLINK_COMMIT`, `STREAMLINK_VERSION`) are not given, then the container installs the latest streamlink version.
-
-- STREAMLINK_ARGS
-
-This values are passed to streamlink. Same as the argument `OPTIONS` of streamlink cli.
-
-Do not quote this value.
-
-`default: ''`
-
-- CHECK_INTERVAL
-
-If set the container sleeps for given time in seconds when stream is not available.
-
-`default: 15`
-
-- FILEPATH_TEMPLATE
-
-The container saves received stream to target filepath. It uses steamlink's keywords and python datetime keywords.
-
-It should not starts with `/`.
-
-`default: {plugin}/{author}/%Y-%m/[%Y%m%d_%H%M%S][{category}] {title} ({id})`
-
-supported keywords:
-
-> `plugin`, `id`, `author`, `category`, `title`, `stream`
-
-- DISCORD_WEBHOOK
-
-If set the container sends stream on and off message to discord.
-
-- FFMPEG_SEGMENT_SIZE
-
-If set the downloaded file splits. unit: min
+The GitHub workflow checks Streamlink on Sundays at 19:17 UTC and on main pushes. Automatic runs skip Docker when the declared version is current. Manual dispatch forces a build. After a successful update it pushes the tested image tags to GHCR, then commits the project pin and lockfile. Deployments remain manual.

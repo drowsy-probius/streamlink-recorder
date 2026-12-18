@@ -1,154 +1,59 @@
+import glob
 import os
-import subprocess
-from typing import Union, List, Callable, Optional
-from copy import deepcopy
-import functools
-import traceback
+import re
 from datetime import datetime
+from pathlib import Path
+from typing import Any
 
 import requests
 
-from .logger import main_logger
+DEFAULT_TEMPLATE = "{plugin}/{author}/%Y-%m/[%Y%m%d_%H%M%S][{category}] {title} ({id})"
 
 
-def safe_get(
-    data: Union[dict, list],
-    key_list: Union[List[Union[str, int]], str, int],
-    default=None,
-):
-    if not isinstance(key_list, list):
-        return safe_get(data, [key_list], default=default)
-
-    try:
-        result = deepcopy(data)
-        for key in key_list:
-            result = result[key]
-        return result
-    except:
-        return default
+def clean_component(value: str) -> str:
+    value = re.sub(r'[/\\:*?"<>|\x00-\x1f]', "_", value).strip(" .")
+    return value.encode("utf8")[:210].decode("utf8", "ignore") or "_"
 
 
-def silent_of(func: Callable) -> Callable:
-    def __func(*args, **kwargs):
+def recording_path(meta: dict[str, Any], quality: str) -> Path:
+    root = Path(os.getenv("DATA_DIR", "/data")).resolve()
+    fields = dict(meta, stream=quality)
+    template = os.getenv("FILEPATH_TEMPLATE") or DEFAULT_TEMPLATE
+    components = []
+    now = datetime.now()
+    for component in template.split("/"):
+        # Apply time formats before inserting untrusted titles, e.g. "100% live".
+        rendered = re.sub(r"\{(\w+)\}", lambda m: str(fields.get(m[1], "")), now.strftime(component))
+        components.append(clean_component(rendered))
+    path = root.joinpath(*components)
+    if not path.resolve().is_relative_to(root):
+        raise ValueError("Invalid recording path")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    candidate = path
+    index = 1
+    while True:
         try:
-            return func(*args, **kwargs)
-        except:
-            main_logger.error(traceback.format_exc())
-
-    return functools.update_wrapper(__func, func)
-
-
-@silent_of
-def send_discord_message(content: str, discord_webhook: str = None, username: str = None):
-    if not discord_webhook:
-        return
-
-    data = {"content": content}
-    if username:
-        data["username"] = username
-
-    response = requests.post(discord_webhook, json=data)
-    response.raise_for_status()
+            # Never pick up another recording's orphaned segments for conversion or deletion.
+            prefix = glob.escape(str(candidate))
+            if any(
+                glob.glob(prefix + pattern)
+                for pattern in (".ts", ".mp4", " part[0-9]*.ts", " part[0-9]*.mp4")
+            ):
+                raise FileExistsError
+            Path(str(candidate) + ".json").touch(exist_ok=False)
+            return candidate
+        except FileExistsError:
+            index += 1
+            candidate = path.with_name(f"{path.name}-{index}")
 
 
-def truncate_string_in_byte_size(unicode_string: str, size: int):
-    # byte_string = unicode_string.encode('utf-8')
-    # limit = size
-    # #
-    # while (byte_string[limit] & 0xc0) == 0x80:
-    #   limit -= 1
-    # return byte_string[:limit].decode('utf-8')
-    if len(unicode_string.encode("utf8")) > size:
-        return unicode_string.encode("utf8")[:size].decode("utf8", "ignore").strip() + "..."
-    return unicode_string
-
-
-def replace_unavailable_characters_in_filename(source: str):
-    replace_list = {
-        ":": "_",
-        "/": "_",
-        "\\": "_",
-        "*": "_",
-        "?": "_",
-        '"': "'",
-        "<": "(",
-        ">": ")",
-        "|": "_",
-        "\n": " ",
-        "\r": " ",
-    }
-    for key, value in replace_list.items():
-        source = source.replace(key, value)
-    return source
-
-
-def format_filepath(
-    filepath_template: str,
-    plugin: str = None,
-    metadata_id: str = None,
-    metadata_author: str = None,
-    metadata_category: str = None,
-    metadata_title: str = None,
-) -> str:
-    if "/" in filepath_template:
-        return "/".join(
-            [
-                format_filepath(
-                    filename_template,
-                    plugin=plugin,
-                    metadata_id=metadata_id,
-                    metadata_author=metadata_author,
-                    metadata_category=metadata_category,
-                    metadata_title=metadata_title,
-                )
-                for filename_template in filepath_template.split("/")
-            ]
-        )
-
-    filepath = filepath_template
-    filepath = filepath.replace("{plugin}", str(plugin))
-    filepath = filepath.replace("{id}", str(metadata_id))
-    filepath = filepath.replace("{author}", str(metadata_author))
-    filepath = filepath.replace("{category}", str(metadata_category))
-
-    # title could be too long
-    do_truncate_title = False
-    full_title_filepath = filepath.replace("{title}", str(metadata_title))
-    for linkname in os.path.split(full_title_filepath):
-        if len(linkname.encode("utf-8", errors="ignore")) > 224:
-            # 256 - 32
-            do_truncate_title = True
-            break
-    if do_truncate_title:
-        truncated_metadata_title = truncate_string_in_byte_size(metadata_title, 147)
-        filepath = filepath.replace("{title}", str(truncated_metadata_title))
-    else:
-        filepath = filepath.replace("{title}", str(metadata_title))
-    filepath = datetime.now().strftime(filepath)
-    filepath = replace_unavailable_characters_in_filename(filepath)
-
-    return filepath
-
-
-def get_output_of_command(command: List[str]) -> str:
-    result = ""
-    try:
-        result = subprocess.check_output(
-            command,
-            encoding="utf-8",
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-    except subprocess.CalledProcessError as e:
-        result = e.output
-    return result
-
-
-def get_stdout_of_command(command: List[str]) -> Optional[str]:
-    result = subprocess.check_output(
-        command,
-        encoding="utf-8",
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-    return result
+def notify(event: str, meta: dict[str, Any]) -> None:
+    webhook = os.getenv("DISCORD_WEBHOOK")
+    if webhook:
+        text = f"[{event}][{meta['plugin']}][{meta['author']}][{meta['category']}] {meta['title']} ({meta['id']})"
+        try:
+            requests.post(
+                webhook, json={"content": text[:2000], "allowed_mentions": {"parse": []}}, timeout=5
+            )
+        except requests.RequestException:
+            pass

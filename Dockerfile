@@ -1,46 +1,41 @@
-FROM python:3.12-slim
+FROM node:24-slim AS web
+WORKDIR /build
+RUN npm install --global typescript@7.1.2
+COPY web/ ./
+RUN tsc --strict --target es2022 --module es2022 --lib es2022,dom,dom.iterable app.ts
 
+FROM python:3.13-slim-trixie
 
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates ffmpeg curl tzdata vainfo \
+      intel-media-va-driver-non-free libmfx-gen1.2 i965-va-driver mesa-va-drivers \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --gid 1000 abc \
+ && useradd --uid 1000 --gid 1000 -m abc \
+ && install -d -o abc -g abc /data /plugins /config /providers
 
-USER root
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+ENV PATH="/app/.venv/bin:$PATH"
+RUN --mount=from=ghcr.io/astral-sh/uv:0.14.0,source=/uv,target=/bin/uv \
+    --mount=type=cache,target=/root/.cache/uv \
+    UV_LINK_MODE=copy uv sync --locked --no-dev --no-install-project --no-python-downloads \
+ && python -m streamlink --version
+ARG STREAMLINK_VERSION
+LABEL org.opencontainers.image.source="https://github.com/drowsy-probius/streamlink-recorder" \
+      org.opencontainers.image.description="Live stream recorder with FFmpeg and dynamic HTTP headers" \
+      org.opencontainers.image.version="${STREAMLINK_VERSION}"
 
-RUN apt-get update \
-  && apt-get upgrade -y \
-  && apt-get install -y \
-      git wget sudo \
-      curl ffmpeg \
-  && apt-get clean autoclean \
-  && apt-get autoremove --yes \
-  && rm -rf /var/lib/apt/lists/*
-
-RUN useradd -r -m -u 1000 -s /bin/bash abc \
-  && usermod -aG sudo abc \
-  && mkdir -p /app \
-  && chown -R abc:abc /app
-
-RUN echo 'abc ALL=(ALL) NOPASSWD:ALL' >> /etc/sudoers
-
-COPY ./entrypoint.py /app/entrypoint.py
-COPY ./util /app/util
-
-RUN mkdir /data /plugins /log \
-  && chown -R abc:abc /data \
-  && chown -R abc:abc /plugins \
-  && chown -R abc:abc /log
-
-
-
-USER abc
-
-RUN pip install --upgrade pip \
-  && pip install requests
-
-ENV PATH="$HOME/.local/bin:$PATH"
-
-WORKDIR /data 
-
-VOLUME [ "/data", "/plugins", "/app", "/log" ]
-
-HEALTHCHECK --interval=30s --timeout=30s --start-period=60s --retries=3 CMD curl -f https://google.com || exit 1
-
-ENTRYPOINT [ "python3", "/app/entrypoint.py" ]
+COPY --from=web /build/app.js /build/index.html /build/style.css /app/web/
+COPY entrypoint.py /app/
+COPY util/ /app/util/
+COPY examples/openbao_headers.py /app/examples/
+USER 1000:1000
+WORKDIR /data
+VOLUME ["/data", "/plugins", "/config"]
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+ CMD ["python", "-c", "import os,urllib.request;urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:'+os.getenv('PORT','8080')+'/healthz',timeout=3)"]
+ENTRYPOINT ["python", "/app/entrypoint.py"]

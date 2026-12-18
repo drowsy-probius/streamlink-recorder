@@ -1,77 +1,139 @@
-import sys
+"""Per-invocation headers, Streamlink probing and the recording pipe."""
+
 import json
-from typing import Optional
+import os
+import subprocess
+import sys
+from pathlib import Path
+from threading import Event
+from typing import Any
 
-from .logger import main_logger
-from .common import get_output_of_command, get_stdout_of_command
+from .providers import headers, stop_process
 
-IS_INSTALL_STREAMLINK_PRINTED = False
-IS_GET_STREAM_INFO_PRINTED = False
-
-
-def install_streamlink(streamlink_github=None, streamlink_commit=None, streamlink_version=None):
-    global IS_INSTALL_STREAMLINK_PRINTED
-
-    command = [sys.executable, "-m", "pip", "install", "--upgrade", "--force-reinstall"]
-
-    if streamlink_github:
-        if not IS_INSTALL_STREAMLINK_PRINTED:
-            IS_INSTALL_STREAMLINK_PRINTED = True
-            main_logger.info("install streamlink from %s", streamlink_github)
-        command += [f"git+{streamlink_github}"]
-        return get_stdout_of_command(command)
-
-    if streamlink_commit:
-        if not IS_INSTALL_STREAMLINK_PRINTED:
-            IS_INSTALL_STREAMLINK_PRINTED = True
-            main_logger.info("install streamlink from %s", streamlink_commit)
-        command += [f"git+https://github.com/streamlink/streamlink.git@{streamlink_commit}"]
-        return get_stdout_of_command(command)
-
-    if streamlink_version:
-        if not IS_INSTALL_STREAMLINK_PRINTED:
-            IS_INSTALL_STREAMLINK_PRINTED = True
-            main_logger.info("install streamlink %s", streamlink_version)
-        command += [f"streamlink=={streamlink_version}"]
-        return get_stdout_of_command(command)
-
-    if not IS_INSTALL_STREAMLINK_PRINTED:
-        IS_INSTALL_STREAMLINK_PRINTED = True
-        main_logger.info("install the latest streamlink")
-    command += ["streamlink"]
-    return get_stdout_of_command(command)
+WORKER = str(Path(__file__).with_name("stream_worker.py"))
 
 
-def get_stream_info(target_url: str, streamlink_args: Optional[str]):
-    global IS_GET_STREAM_INFO_PRINTED
+class StreamError(Exception):
+    pass
 
-    command = [
-        sys.executable,
-        "-m",
-        "streamlink",
-        "--json",
-        target_url,
-    ]
 
-    if streamlink_args:
-        command += [streamlink_args]
+def arguments(job: dict[str, Any], probe: bool) -> list[str]:
+    args = ["--no-config", "--plugin-dir", "/plugins", "--http-timeout", "15"]
+    for key, value in headers(job.get("program")).items():
+        args += ["--http-header", f"{key}={value}"]
+    args += ["--json" if probe else "--stdout", "--", job["url"]]
+    if not probe:
+        args.append(job["quality"])
+    return args
 
-    if not IS_GET_STREAM_INFO_PRINTED:
-        IS_GET_STREAM_INFO_PRINTED = True
-        main_logger.debug(command)
 
-    result = get_output_of_command(command)
-    # main_logger.debug("streamlink stream info result: %s", str(result)[:100])
-
-    result_json = {}
+def launch(job: dict[str, Any], probe: bool = False) -> subprocess.Popen[bytes]:
+    payload = json.dumps(arguments(job, probe)).encode()
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("BAO_", "VAULT_")) and k not in ("DISCORD_WEBHOOK",)
+    }
+    proc = subprocess.Popen(
+        [sys.executable, WORKER],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=env,
+        start_new_session=True,
+    )
     try:
-        result_json = json.loads(result)
-    except Exception as e:
-        main_logger.error("streamlink stream info json loads error: %s\n%s", result, e)
-        return result_json
+        proc.stdin.write(payload)
+        proc.stdin.close()
+        proc.stdin = None
+        return proc
+    except BaseException:
+        stop_process(proc)
+        proc.stdout.close()
+        raise
 
-    error_message = result_json.get("error", "")
-    if error_message and "No playable streams found" not in error_message:
-        main_logger.warning(error_message)
 
-    return result_json
+def inspect_stream(job: dict[str, Any], stop: Event) -> dict[str, Any] | None:
+    proc = launch(job, probe=True)
+    try:
+        for _ in range(30):
+            if stop.is_set():
+                return None
+            try:
+                raw, _ = proc.communicate(timeout=1)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        else:
+            raise StreamError("방송 확인 시간이 초과됐습니다.")
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            raise StreamError("Streamlink에서 방송 정보를 받지 못했습니다.") from None
+        error = str(data.get("error") or "")
+        if error:
+            if "No playable streams" in error or "offline" in error.lower():
+                return None
+            raise StreamError("방송 정보를 조회하지 못했습니다. URL과 인증 설정을 확인하세요.")
+        if not data.get("streams"):
+            return None
+        info = data.get("metadata") or {}
+        return {
+            "plugin": str(data.get("plugin") or "live"),
+            "id": str(info.get("id") or job["id"]),
+            "author": str(info.get("author") or job["name"]),
+            "category": str(info.get("category") or ""),
+            "title": str(info.get("title") or job["name"]),
+            "qualities": list(data["streams"]),
+        }
+    finally:
+        stop_process(proc, 0)
+        proc.stdout.close()
+
+
+def mux(source: subprocess.Popen[bytes], meta: dict[str, Any], base: Path) -> subprocess.Popen[bytes]:
+    minutes = int(os.getenv("FFMPEG_SEGMENT_SIZE") or "690")
+    args = [
+        "ffmpeg",
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostats",
+        "-n",
+        "-progress",
+        "pipe:1",
+        "-i",
+        "pipe:0",
+        "-c",
+        "copy",
+        "-metadata",
+        f"title={meta['title']}",
+        "-metadata",
+        f"artist={meta['author']}",
+        "-metadata",
+        f"genre={meta['category']}",
+    ]
+    if minutes > 0:
+        args += [
+            "-f",
+            "segment",
+            "-segment_time",
+            str(minutes * 60),
+            "-reset_timestamps",
+            "1",
+            "-segment_start_number",
+            "1",
+            str(base).replace("%", "%%") + " part%d.ts",
+        ]
+    else:
+        args.append(str(base) + ".ts")
+    env = {k: v for k, v in os.environ.items() if k in {"PATH", "HOME", "LANG", "TZ"}}
+    return subprocess.Popen(
+        args,
+        stdin=source.stdout,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=env,
+        start_new_session=True,
+    )

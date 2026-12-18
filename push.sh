@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-
-set -ex
-
-docker image tag streamlink-recorder:latest k123s456h/streamlink-recorder:latest
-
-docker push k123s456h/streamlink-recorder:latest
+set -euo pipefail
+cd "$(dirname "$0")"
+image=${IMAGE:-ghcr.io/drowsy-probius/streamlink-recorder}
+./build.sh
+./test-run.sh "$image:latest"
+version=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$image:latest")
+docker push "$image:streamlink-$version"
+docker push "$image:latest"

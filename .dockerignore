@@ -1,0 +1,13 @@
+**
+!Dockerfile
+!entrypoint.py
+!util/
+!util/*.py
+!examples/
+!examples/openbao_headers.py
+!pyproject.toml
+!uv.lock
+!web/
+!web/*.ts
+!web/*.css
+!web/*.html

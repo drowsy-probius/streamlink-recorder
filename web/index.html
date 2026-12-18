@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Streamlink Recorder</title>
+    <link rel="stylesheet" href="/assets/style.css" />
+    <script type="module" src="/assets/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap">
+        <div class="brand"><i></i>Streamlink <span>Recorder</span></div>
+        <span id="connection" class="badge">연결 중</span>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="top">
+        <div>
+          <h1>녹화 대시보드</h1>
+          <p id="environment"></p>
+        </div>
+        <button id="new-job" class="primary">＋ 녹화 작업</button>
+      </div>
+      <div class="summary">
+        <article><span>전체 작업</span><strong id="total">—</strong></article>
+        <article>
+          <span><i class="red"></i>녹화 중</span><strong id="active">—</strong>
+        </article>
+        <article>
+          <span>변환 대기 · 진행</span><strong id="pending">—</strong>
+        </article>
+        <article><span>확인 필요</span><strong id="errors">—</strong></article>
+      </div>
+      <nav>
+        <button data-tab="jobs" class="selected">녹화 작업</button>
+        <button data-tab="providers">인증 스크립트</button
+        ><button data-tab="conversions">MP4 변환</button>
+      </nav>
+      <section id="jobs"><div id="job-list" class="rows"></div></section>
+      <section id="providers" hidden>
+        <div class="bar">
+          <p>
+            스크립트가 반환한 헤더는 방송 조회와 녹화 시작 시 새로 가져옵니다.
+          </p>
+          <button id="new-provider" class="primary">＋ 스크립트 등록</button>
+        </div>
+        <div id="provider-list" class="rows"></div>
+      </section>
+      <section id="conversions" hidden>
+        <div class="bar">
+          <p>
+            녹화 종료 후 TS 파일을 순서대로 변환합니다. 최근 작업을 최대 100개
+            표시합니다.
+          </p>
+        </div>
+        <div id="conversion-list" class="rows"></div>
+      </section>
+      <footer>자동 새로고침 3초 <span id="last"></span></footer>
+    </main>
+    <dialog id="job-dialog">
+      <form id="job-form">
+        <h2 id="job-title">녹화 작업 추가</h2>
+        <label>작업 이름<input name="name" placeholder="채널 이름" /></label>
+        <label
+          >방송 URL<input
+            name="url"
+            placeholder="https://chzzk.naver.com/live/…"
+        /></label>
+        <div class="pair">
+          <label
+            >화질<input name="quality" value="best" placeholder="1080p,best"
+          /></label>
+          <label
+            >인증 스크립트<select
+              name="provider_id"
+              id="provider-select"
+            ></select
+          ></label>
+        </div>
+        <fieldset>
+          <legend>녹화 종료 후 처리</legend>
+          <label>MP4 인코더<select name="encoder" id="encoder"></select></label>
+          <label id="opts-label"
+            >FFmpeg 출력 옵션<input
+              name="options"
+              id="options"
+              spellcheck="false"
+          /></label>
+          <label class="check" id="keep-label"
+            ><input type="checkbox" name="keep_ts" /> 원본 TS 보존</label
+          >
+          <p id="policy"></p>
+        </fieldset>
+        <p id="edit-note" hidden>
+          진행 중인 작업을 수정하면 현재 녹화를 마치고 변경한 설정으로 다시
+          연결합니다.
+        </p>
+        <div class="actions">
+          <button type="button" data-close>취소</button
+          ><button class="primary">저장</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="provider-dialog">
+      <form id="provider-form">
+        <h2 id="provider-title">인증 스크립트 등록</h2>
+        <label>표시 이름<input name="name" placeholder="치지직 쿠키" /></label>
+        <label
+          >실행할 스크립트<select name="program" id="program"></select
+        ></label>
+        <p>
+          내장 OpenBao는 기본적으로 <code>chzzk_cookie</code> 값을 읽습니다.
+          직접 작성한 스크립트는 <code>/providers</code>에 마운트하면 목록에
+          나타납니다.
+        </p>
+        <button type="button" id="test">테스트 실행</button>
+        <output id="test-result" aria-live="polite"></output>
+        <div class="actions">
+          <button type="button" data-close>취소</button
+          ><button class="primary">저장</button>
+        </div>
+      </form>
+    </dialog>
+    <div id="toast" hidden role="status"></div>
+  </body>
+</html>

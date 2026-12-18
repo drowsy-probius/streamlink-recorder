@@ -37,7 +37,7 @@ jobs:
           if [[ "$before" != "$after" ]]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$before" != "$after" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$GITHUB_EVENT_NAME" == push || "$before" != "$after" ]]; then
             echo "publish=true" >> "$GITHUB_OUTPUT"
           else
             echo "Already current. Skipping the Docker build and publish." >> "$GITHUB_STEP_SUMMARY"

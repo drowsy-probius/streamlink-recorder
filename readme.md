@@ -24,4 +24,4 @@ uv run --locked ruff format --check .
 uv run --locked pytest -q
 ```
 
-The scheduled workflow skips an image build when the pinned Streamlink version is already current. Manual dispatch forces a build. A successful version update then commits `pyproject.toml` and `uv.lock`; retention jobs limit Actions artifacts and older GHCR images.
+Code pushes and manual dispatch always build. The scheduled run skips the image when the pinned Streamlink version is already current. A successful version update then commits `pyproject.toml` and `uv.lock`; retention jobs limit Actions artifacts and older GHCR images.

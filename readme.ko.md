@@ -64,4 +64,4 @@ uv run --locked ruff format --check .
 uv run --locked pytest -q
 ```
 
-GitHub Actions는 매주 Streamlink 최신 버전을 확인합니다. 자동 실행에서는 현재 고정 버전이 최신이면 빌드하지 않고, 수동 실행은 같은 버전도 빌드합니다. 이미지 게시가 성공한 뒤에만 `pyproject.toml`과 `uv.lock`을 갱신합니다. 중간 아티팩트는 업로드하지 않으며 저장소 아티팩트와 GHCR 이전 이미지 수를 제한합니다.
+GitHub Actions는 매주 Streamlink 최신 버전을 확인합니다. 코드 push와 수동 실행은 항상 빌드하고, 주간 실행은 현재 고정 버전이 최신이면 빌드하지 않습니다. 이미지 게시가 성공한 뒤에만 `pyproject.toml`과 `uv.lock`을 갱신합니다. 중간 아티팩트는 업로드하지 않으며 저장소 아티팩트와 GHCR 이전 이미지 수를 제한합니다.

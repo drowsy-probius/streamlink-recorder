@@ -51,8 +51,12 @@ def variables(path: str | None) -> dict[str, str]:
     return {key: value for key, value in parsed.items() if value is not None}
 
 
-def headers(script: str | None, language: str | None, variables: dict[str, str]) -> dict[str, str]:
+def headers(
+    script: str | None, language: str | None, variables: dict[str, str], *, diagnostic: bool = False
+) -> dict[str, str]:
     if not script:
+        if diagnostic:
+            raise ProviderError("실행할 스크립트를 입력하세요.")
         return {}
     commands = {"python": [sys.executable, "-I", "-B", "-"], "bash": ["/bin/bash", "-s"]}
     command = commands.get(language or "python")
@@ -78,22 +82,34 @@ def headers(script: str | None, language: str | None, variables: dict[str, str])
     env.setdefault("LANG", "C.UTF-8")
     env.update(variables)
     proc: subprocess.Popen[bytes] | None = None
+    output = errors = b""
+
+    def failure(message: str) -> ProviderError:
+        if diagnostic:
+            for label, raw in (("stderr", errors), ("stdout", output)):
+                if raw:
+                    message += f"\n\n{label}\n" + raw.decode("utf-8", errors="replace")
+        return ProviderError(message)
+
     try:
         proc = subprocess.Popen(
             command,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE if diagnostic else subprocess.DEVNULL,
             env=env,
             start_new_session=True,
         )
         try:
-            output, _ = proc.communicate(script.encode(), timeout=float(os.getenv("PROVIDER_TIMEOUT", "12")))
-        except subprocess.TimeoutExpired:
+            output, errors = proc.communicate(
+                script.encode(), timeout=float(os.getenv("PROVIDER_TIMEOUT", "12"))
+            )
+        except subprocess.TimeoutExpired as exc:
+            output, errors = exc.output or b"", exc.stderr or b""
             stop_process(proc, 0)
-            raise ProviderError("스크립트 실행 시간이 초과됐습니다.") from None
+            raise failure("스크립트 실행 시간이 초과됐습니다.") from None
         if proc.returncode:
-            raise ProviderError(f"스크립트 실행 실패 (종료 코드 {proc.returncode})")
+            raise failure(f"스크립트 실행 실패 (종료 코드 {proc.returncode})")
         result = json.loads(output)
         if (
             not isinstance(result, dict)
@@ -110,7 +126,10 @@ def headers(script: str | None, language: str | None, variables: dict[str, str])
         ):
             raise ValueError
         return result
-    except (ValueError, OSError, TypeError):
-        raise ProviderError("스크립트가 HTTP 헤더 JSON을 반환하지 않았습니다.") from None
+    except (ValueError, OSError, TypeError) as exc:
+        message = "스크립트가 HTTP 헤더 JSON을 반환하지 않았습니다."
+        if diagnostic and str(exc):
+            message += f"\n{type(exc).__name__}: {exc}"
+        raise failure(message) from None
     finally:
         stop_process(proc)

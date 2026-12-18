@@ -1,3 +1,4 @@
+import json
 import os
 import signal
 import sqlite3
@@ -39,7 +40,9 @@ def create_app(store: Store, supervisor: Supervisor) -> Flask:
     @app.after_request
     def response_headers(response: Response) -> Response:
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+            "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; "
+            "script-src 'self' https://cdn.jsdelivr.net/npm/codemirror@5.65.16/; "
+            "style-src 'self' https://cdn.jsdelivr.net/npm/codemirror@5.65.16/; style-src-attr 'unsafe-inline'"
         )
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Cache-Control"] = "no-store"
@@ -71,6 +74,10 @@ def create_app(store: Store, supervisor: Supervisor) -> Flask:
             providers=store.read("SELECT id,name,language,script,env_file FROM providers ORDER BY id"),
             encoders=ENCODERS,
             conversions=queue,
+            recordings=[
+                dict(json.loads(r["summary"]), name=r["name"])
+                for r in store.read("SELECT name,summary FROM recordings ORDER BY id DESC LIMIT 100")
+            ],
             streamlink=version("streamlink"),
         )
 
@@ -98,7 +105,7 @@ def create_app(store: Store, supervisor: Supervisor) -> Flask:
     def test() -> Response:
         data = request.get_json()
         values = providers.variables(data.get("env_file", "").strip())
-        result = providers.headers(data.get("script"), data.get("language"), values)
+        result = providers.headers(data.get("script"), data.get("language"), values, diagnostic=True)
         return jsonify(
             headers=list(result),
             variables=sorted(values),

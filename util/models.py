@@ -53,3 +53,11 @@ class Conversion(Base):
     source_size: Mapped[int] = mapped_column(Integer, default=0)
     output_size: Mapped[int] = mapped_column(Integer, default=0)
     created: Mapped[int] = mapped_column(Integer)
+
+
+class Recording(Base):
+    __tablename__ = "recordings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(Text)
+    started: Mapped[int] = mapped_column(Integer)
+    summary: Mapped[str] = mapped_column(Text)

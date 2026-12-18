@@ -77,30 +77,77 @@ class Recorder(threading.Thread):
             self.stop.wait(INTERVAL)
         self.report("paused")
 
+    @staticmethod
+    def video(path: Path) -> str:
+        try:
+            raw = subprocess.check_output(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=width,height,avg_frame_rate,codec_name",
+                    "-of",
+                    "json",
+                    str(path),
+                ],
+                stderr=subprocess.DEVNULL,
+                timeout=4,
+            )
+            track = json.loads(raw)["streams"][0]
+            if not track.get("width") or not track.get("height"):
+                return ""
+            result = f"{track['width']}×{track['height']} · {track['codec_name']}"
+            num, den = map(int, track.get("avg_frame_rate", "0/0").split("/"))
+            return result + (f" · {num / den:.2f} fps" if num and den else "")
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError):
+            return ""
+
     def record(self: Self, info: dict[str, Any]) -> None:
         source = sink = reader = base = None
         stack = [timestamped(info)]
         started = time.time()
+        video = ""
+        elapsed = 0.0
+        samples: list[float] = []
+        last_time = last_bytes = 0
+        next_probe = 0.0
+
+        def metrics(files: list[Path]) -> dict[str, Any]:
+            total = sum(p.stat().st_size for p in files)
+            return dict(
+                title=stack[-1]["title"],
+                started=int(started),
+                seconds=int(elapsed),
+                size=total,
+                parts=len(files),
+                file=base.name,
+                video=video,
+                quality=self.job["quality"],
+                bitrate=round(total * 8 / elapsed / 1e6, 3) if elapsed else 0,
+                samples=samples.copy(),
+            )
 
         def save() -> None:
             sidecar = Path(str(base) + ".json")
             sidecar.write_text(json.dumps(stack, ensure_ascii=False, indent=2), encoding="utf-8")
 
         def watch() -> None:
+            nonlocal elapsed, last_time, last_bytes
             for line in sink.stdout:
                 if line.startswith(b"out_time_us="):
                     try:
-                        seconds = max(0, int(line.partition(b"=")[2]) // 1000000)
-                        files = segments(base)
-                        self.report(
-                            "recording",
-                            title=stack[-1]["title"],
-                            started=started,
-                            seconds=seconds,
-                            size=sum(p.stat().st_size for p in files),
-                            parts=len(files),
-                            file=base.name,
-                        )
+                        elapsed = max(elapsed, int(line.partition(b"=")[2]) / 1e6)
+                        stats = metrics(segments(base))
+                        if elapsed - last_time >= 10 and stats["size"] > last_bytes:
+                            samples.append(
+                                round((stats["size"] - last_bytes) * 8 / (elapsed - last_time) / 1e6, 3)
+                            )
+                            del samples[:-60]
+                            last_time, last_bytes = elapsed, stats["size"]
+                        self.report("recording", **stats)
                     except (ValueError, OSError):
                         continue
 
@@ -118,6 +165,11 @@ class Recorder(threading.Thread):
                 notify("ON", info)
             next_check = time.monotonic() + INTERVAL
             while sink.poll() is None and not self.stop.wait(0.5):
+                if not video and time.monotonic() >= next_probe:
+                    next_probe = time.monotonic() + 15
+                    files = segments(base)
+                    if files and files[0].exists():
+                        video = self.video(files[0])
                 if time.monotonic() < next_check:
                     continue
                 next_check = time.monotonic() + INTERVAL
@@ -150,9 +202,22 @@ class Recorder(threading.Thread):
                 if reader:
                     reader.join(timeout=2)
                 sink.stdout.close()
-                if sink.returncode == 0 and base is not None:
-                    for part in segments(base):
-                        self.store.enqueue(self.job, part)
+                files = segments(base)
+                if files:
+                    try:
+                        video = video or self.video(files[0])
+                        summary = metrics(files)
+                        summary["state"] = (
+                            "error" if sink.returncode else "paused" if self.stop.is_set() else "done"
+                        )
+                        self.store.write(
+                            "INSERT INTO recordings(name,started,summary) VALUES(?,?,?)",
+                            (self.job["name"], int(started), json.dumps(summary, ensure_ascii=False)),
+                        )
+                    finally:
+                        if sink.returncode == 0:
+                            for part in files:
+                                self.store.enqueue(self.job, part)
 
 
 class Supervisor:

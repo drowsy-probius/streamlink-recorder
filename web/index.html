@@ -4,6 +4,10 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Streamlink Recorder</title>
+    <script defer src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/lib/codemirror.min.js" integrity="sha384-CtBuRlcKITyrd+aBeTPNFB1/T8+kvtNQiWMCLtiGvD6NpLOJAdt8e8PpJJ2Gn1D0" crossorigin="anonymous"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/python/python.min.js" integrity="sha384-xRp2lTMDz2rSNO64RmJO7gZgBxDn5clOymYEcvj4lieeHmodGgMPlfJXz776X7FW" crossorigin="anonymous"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/shell/shell.min.js" integrity="sha384-y8dGeWkk5/8mVJSayzjMgRwbqucJnRtIK5ZEAWEsd8ar4n0A8FsnAngn6muG227F" crossorigin="anonymous"></script>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/lib/codemirror.min.css" integrity="sha384-phfEUVAmRZV1Pzn/Xgxc3NH6zPMDuer0wHU9jRQKhNBBLyV4MP1gaBY1sxfxxPRT" crossorigin="anonymous" />
     <link rel="stylesheet" href="/assets/style.css" />
     <script type="module" src="/assets/app.js"></script>
   </head>
@@ -34,10 +38,15 @@
       </div>
       <nav>
         <button data-tab="jobs" class="selected">녹화 작업</button>
+        <button data-tab="recordings">녹화 이력</button>
         <button data-tab="providers">인증 스크립트</button
         ><button data-tab="conversions">MP4 변환</button>
       </nav>
       <section id="jobs"><div id="job-list" class="rows"></div></section>
+      <section id="recordings" hidden>
+        <div class="bar"><p>최근 100회 · TS 평균 비트레이트와 마지막 10분간의 변화</p></div>
+        <div id="history-list" class="rows"></div>
+      </section>
       <section id="providers" hidden>
         <div class="bar">
           <p>
@@ -117,17 +126,21 @@
     <dialog id="provider-dialog">
       <form id="provider-form">
         <h2 id="provider-title">인증 스크립트 등록</h2>
+        <div class="script-settings">
         <label>표시 이름<input name="name" placeholder="치지직 쿠키" /></label>
         <label>언어<select name="language" id="language"><option value="python">Python</option><option value="bash">Bash</option></select></label>
-        <label>스크립트<textarea name="script" id="script" rows="10" spellcheck="false" placeholder="환경 변수로 값을 읽고 HTTP 헤더 JSON을 표준 출력으로 반환"></textarea></label>
         <label>환경변수 파일 경로 (선택)<input name="env_file" id="env-file" placeholder="/config/chzzk.env" spellcheck="false" /></label>
-        <p>실행할 때마다 컨테이너 안의 파일을 읽습니다. 비워 두면 파일 없이 실행합니다. 테스트에는 변수명과 헤더 이름만 표시합니다.</p>
-        <button type="button" id="test">테스트 실행</button>
-        <output id="test-result" aria-live="polite"></output>
+        </div>
+        <div class="source-pane">
+          <label for="script">스크립트</label>
+          <textarea name="script" id="script" wrap="off" spellcheck="false"></textarea>
+        </div>
         <div class="actions">
+          <button type="button" id="test">▷ 테스트 실행</button>
           <button type="button" data-close>취소</button
           ><button class="primary">저장</button>
         </div>
+        <pre id="test-result" aria-live="polite" tabindex="0" hidden></pre>
       </form>
     </dialog>
     <div id="toast" hidden role="status"></div>

@@ -64,7 +64,8 @@ def test_fresh_database_migrates_to_head(tmp_path: Path) -> None:
     store = Store(path)
     columns = {row["name"] for row in store.read("PRAGMA table_info(jobs)")}
     assert "proxy" in columns
-    assert store.read("SELECT version_num FROM alembic_version") == [{"version_num": "0002"}]
+    assert store.read("SELECT version_num FROM alembic_version") == [{"version_num": "0003"}]
+    assert store.read("SELECT * FROM recordings") == []
     assert store.jobs() == []
 
 
@@ -110,9 +111,18 @@ def test_dashboard_persists_and_hides_headers(tmp_path: Path, monkeypatch: pytes
     assert stream.arguments(saved_job, True)[5:7] == ["--http-proxy", "http://proxy1:8888"]
     failed = api.post(
         "/api/test",
-        json={"language": "bash", "script": "echo private-canary >&2; exit 1"},
+        json={"language": "bash", "script": "echo out; echo shell-error >&2; exit 7"},
     )
-    assert failed.status_code == 422 and b"private-canary" not in failed.data
+    assert failed.status_code == 422
+    assert "종료 코드 7" in failed.json["error"]
+    assert "stderr\nshell-error\n" in failed.json["error"]
+    assert "stdout\nout\n" in failed.json["error"]
+    broken = "raise RuntimeError('trace-test')"
+    error = api.post("/api/test", json={"script": broken}).json["error"]
+    assert "Traceback" in error and "RuntimeError: trace-test" in error
+    with pytest.raises(providers.ProviderError) as caught:
+        providers.headers(broken, "python", {})
+    assert "trace-test" not in str(caught.value)
     api.put(
         "/api/providers/1",
         json={"name": "failed", "language": "python", "script": "raise RuntimeError()"},
@@ -208,6 +218,9 @@ def test_two_simultaneous_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             time.sleep(0.1)
         else:
             pytest.fail(str(state.json["jobs"]) + str(items))
+        history = state.json["recordings"]
+        assert len(history) == 2
+        assert all("160×96" in r["video"] and r["bitrate"] > 0 and r["parts"] == 1 for r in history)
         assert len(requests) >= 2
         assert len(list(out.rglob("*.mp4"))) == 2
         assert len(list(out.rglob("*.ts"))) == 1

@@ -11,6 +11,11 @@ interface Status {
   file?: string;
   message?: string;
   seconds?: number;
+  video?: string;
+  quality?: string;
+  bitrate?: number;
+  samples?: number[];
+  started?: number;
   size?: number;
   parts?: number;
 }
@@ -45,6 +50,7 @@ interface State {
   jobs: Job[];
   providers: Provider[];
   conversions: Conversion[];
+  recordings: (Status & {name: string; started: number})[];
   encoders: Record<string, string>;
   streamlink: string;
 }
@@ -187,19 +193,44 @@ function empty(
   if (action) box.append(action);
   return box;
 }
+function recordingMetric(s: Status): HTMLElement {
+  const metric = node("div", duration(s.seconds || 0), "metrics");
+  metric.append(node("small", size(s.size || 0) + " · " + (s.parts || 0) + "개 파일"));
+  const samples = s.samples || [];
+  if (samples.length > 1) {
+    const graph = document.createElement("canvas");
+    graph.width = 300;
+    graph.height = 54;
+    graph.className = "bitrate";
+    graph.title = "최근 구간별 TS 비트레이트 (Mbps)\n" + samples.join(" → ");
+    const ctx = graph.getContext("2d");
+    if (ctx) {
+      const peak = Math.max(...samples, 0.001);
+      ctx.strokeStyle = "#2853ce";
+      ctx.lineWidth = 3;
+      samples.forEach((v: number,i: number): void => ctx.lineTo(2+296*i/(samples.length-1), 51-48*v/peak));
+      ctx.stroke();
+      metric.append(graph);
+    }
+  }
+  return metric;
+}
+function recordingInfo(s: Status): string {
+  return [s.video || s.quality, s.bitrate ? "TS 평균 " + s.bitrate.toFixed(2) + " Mbps" : ""].filter(Boolean).join(" · ");
+}
+function historyRow(s: Status & {name: string; started: number}): HTMLElement {
+  return row(s.name + " · " + new Date(s.started*1000).toLocaleString("ko-KR"),
+    s.state === "paused" ? "중지" : s.state, recordingInfo(s), s.file || s.title || "", [], recordingMetric(s));
+}
+
 function jobRow(j: Job): HTMLElement {
   const s = j.status,
     active = s.state === "recording";
-  const metric = active
-    ? node("div", duration(s.seconds || 0), "metrics")
-    : undefined;
-  metric?.append(
-    node("small", size(s.size || 0) + " · " + (s.parts || 0) + "개 파일"),
-  );
+  const metric = active ? recordingMetric(s) : undefined;
   return row(
     j.name,
     s.state,
-    [j.quality, labels[j.encoder], j.provider_name || "인증 없음"].join(
+    [active ? recordingInfo(s) || j.quality : j.quality, labels[j.encoder], j.provider_name || "인증 없음"].join(
       "  ·  ",
     ),
     s.message || s.title || j.url.split("?")[0],
@@ -298,9 +329,10 @@ function providerRow(p: Provider): HTMLElement {
     state.jobs.filter((j: Job): boolean => j.provider_id === p.id).length +
       "개 작업 연결",
     [
-      button("테스트", async (): Promise<void> =>
-        toast(await testScript(p.script, p.language, p.env_file)),
-      ),
+      button("테스트", (): void => {
+        editProvider(p);
+        el("test").click();
+      }),
       button("편집", (): void => editProvider(p)),
       button(
         "삭제",
@@ -320,6 +352,9 @@ async function refresh(): Promise<void> {
     if (id !== serial) return;
     state = data;
     const { jobs, providers, conversions } = data;
+    el("history-list").replaceChildren(...(data.recordings.length
+      ? data.recordings.map(historyRow)
+      : [empty("녹화 이력이 없습니다", "녹화가 끝나면 회차별 통계가 표시됩니다.")]));
     el("connection").textContent = "● 연결됨";
     el("connection").className = "badge online";
     el("environment").textContent = "Streamlink " + data.streamlink;
@@ -414,6 +449,23 @@ function editJob(j?: Job): void {
   policy();
   el<HTMLDialogElement>("job-dialog").showModal();
 }
+interface ScriptEditor {
+  setValue(source: string): void;
+  setOption(key: string, value: string): void;
+  clearHistory(): void;
+  save(): void;
+  refresh(): void;
+}
+declare const CodeMirror: {
+  fromTextArea(input: HTMLTextAreaElement, options: object): ScriptEditor;
+};
+let editor: ScriptEditor | undefined;
+let testSequence = 0;
+const resultPanel = el("test-result");
+const runButton = el<HTMLButtonElement>("test");
+const mode = (): string => language.value === "bash" ? "shell" : "python";
+language.onchange = (): void => editor?.setOption("mode", mode());
+
 function editProvider(p?: Provider): void {
   if (!state) return;
   providerForm.reset();
@@ -421,7 +473,10 @@ function editProvider(p?: Provider): void {
   el("provider-title").textContent = p
     ? "인증 스크립트 편집"
     : "인증 스크립트 등록";
-  el("test-result").textContent = "";
+  ++testSequence;
+  runButton.disabled = false;
+  resultPanel.hidden = true;
+  resultPanel.textContent = "";
   if (p) {
     language.value = p.language;
     script.value = p.script;
@@ -430,6 +485,16 @@ function editProvider(p?: Provider): void {
       p.name;
   }
   el<HTMLDialogElement>("provider-dialog").showModal();
+  if (!editor && typeof CodeMirror !== "undefined") {
+    editor = CodeMirror.fromTextArea(script, {
+      lineNumbers: true, indentUnit: 4, tabSize: 4, lineWrapping: false,
+      mode: mode(), extraKeys: {Tab: "insertSoftTab"},
+    });
+  }
+  editor?.setOption("mode", mode());
+  editor?.setValue(script.value);
+  editor?.clearHistory();
+  editor?.refresh();
 }
 document
   .querySelectorAll<HTMLButtonElement>("[data-tab]")
@@ -450,17 +515,27 @@ encoder.onchange = (): void => {
   policy();
 };
 keep.onchange = policy;
-el("test").onclick = async (): Promise<void> => {
-  el("test-result").textContent = "조회 중…";
+runButton.onclick = async (): Promise<void> => {
+  const id = ++testSequence;
+  editor?.save();
+  runButton.disabled = true;
+  resultPanel.hidden = false;
+  resultPanel.className = "";
+  resultPanel.textContent = "실행 중…";
   try {
-    el("test-result").textContent = await testScript(
-      script.value,
-      language.value,
-      envFile.value,
-    );
-  } catch (e) {
-    el("test-result").textContent =
-      e instanceof Error ? e.message : "테스트 실패";
+    const message = await testScript(script.value, language.value, envFile.value);
+    if (id === testSequence) resultPanel.textContent = message;
+  } catch (error) {
+    if (id !== testSequence) return;
+    resultPanel.className = "failed";
+    resultPanel.textContent = error instanceof Error ? error.message : "테스트 실패";
+  } finally {
+    if (id === testSequence) {
+      runButton.disabled = false;
+      resultPanel.scrollTop = 0;
+      resultPanel.scrollIntoView({block: "nearest"});
+      editor?.refresh();
+    }
   }
 };
 function save(form: HTMLFormElement, path: string, id?: number): void {
@@ -476,6 +551,7 @@ jobForm.onsubmit = (e: SubmitEvent): void => {
 };
 providerForm.onsubmit = (e: SubmitEvent): void => {
   e.preventDefault();
+  editor?.save();
   save(providerForm, "providers", editingProvider);
 };
 void refresh();

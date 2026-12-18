@@ -406,3 +406,48 @@ output {
     font-size: 17px;
   }
 }
+
+#provider-dialog {
+  width: min(1120px, 96vw);
+  max-height: 95dvh;
+  padding: clamp(14px, 2vw, 26px);
+}
+.script-settings {
+  display: grid;
+  grid-template-columns: 2fr 1fr 3fr;
+  gap: 14px;
+}
+.source-pane label { margin-bottom: 7px; }
+.source-pane .CodeMirror, #script {
+  height: clamp(230px, 48dvh, 680px);
+  border: 1px solid #cfd7e5;
+  border-radius: 9px;
+  font: 14px/1.6 ui-monospace, Consolas, monospace;
+}
+.source-pane .CodeMirror-focused { border-color: var(--accent); }
+.source-pane .CodeMirror-lines { padding: 10px 0; }
+.source-pane .CodeMirror textarea { margin: 0; padding: 0; }
+#provider-form:has(#test-result:not([hidden])) :is(.CodeMirror, #script) { height: max(210px, 36dvh); }
+#provider-form .actions { margin-top: 14px; }
+#provider-form #test { margin: 0 auto 0 0; color: var(--accent); }
+#test-result {
+  margin: 14px 0 0;
+  background: #111c30;
+  color: #9bf2cf;
+  padding: 14px 16px;
+  border-radius: 9px;
+  max-height: 24dvh;
+  overflow: auto;
+  font: 13px/1.6 ui-monospace, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#test-result.failed { color: #ffcdc9; }
+@media (max-width: 700px) {
+  .script-settings { grid-template-columns: 3fr 2fr; gap: 0 10px; }
+  .script-settings label:last-child { grid-column: 1 / -1; }
+  #provider-form .actions { gap: 6px; }
+  #provider-form button { padding: 9px; }
+}
+.bitrate { display: block; width: 150px; height: 27px; margin-top: 6px; margin-left: auto; }
+nav { overflow-x: auto; }

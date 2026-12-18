@@ -8,7 +8,7 @@ from types import FrameType
 from flask import Flask, Response, jsonify, request
 from waitress import serve
 
-from util import providers
+from util import providers, proxy
 from util.convert import ENCODERS, tuning
 from util.recorder import Supervisor
 from util.store import Store
@@ -30,6 +30,10 @@ def create_app(store: Store, supervisor: Supervisor) -> Flask:
 
     @app.errorhandler(providers.ProviderError)
     def provider_failed(error: providers.ProviderError) -> tuple[Response, int]:
+        return jsonify(error=str(error)), 422
+
+    @app.errorhandler(proxy.ProxyError)
+    def proxy_failed(error: proxy.ProxyError) -> tuple[Response, int]:
         return jsonify(error=str(error)), 422
 
     @app.after_request
@@ -94,8 +98,20 @@ def create_app(store: Store, supervisor: Supervisor) -> Flask:
     @app.post("/api/test")
     def test() -> Response:
         data = request.get_json()
-        result = providers.headers(data.get("script"), data.get("language"), data.get("values"))
-        return jsonify(headers=list(result))
+        values = data.get("values", "{}")
+        result = providers.headers(data.get("script"), data.get("language"), values)
+        return jsonify(
+            headers=list(result),
+            variables=sorted(providers.variables(values)),
+            streamlink_arguments=[f"--http-header {name}=<hidden>" for name in result],
+        )
+
+    @app.post("/api/jobs/<int:key>/proxy-test")
+    def test_proxy(key: int) -> Response | tuple[Response, int]:
+        jobs = store.read("SELECT proxy FROM jobs WHERE id=?", (key,))
+        if not jobs:
+            return jsonify(error="작업을 찾지 못했습니다."), 404
+        return jsonify(proxy.check(jobs[0]["proxy"]))
 
     @app.post("/api/jobs")
     @app.put("/api/jobs/<int:key>")
@@ -109,6 +125,7 @@ def create_app(store: Store, supervisor: Supervisor) -> Flask:
             data.get("name", "").strip() or url.split("?")[0],
             url,
             data.get("quality") or "best",
+            data.get("proxy", "").strip(),
             data.get("provider_id") or None,
             encoder,
             options,
@@ -117,14 +134,14 @@ def create_app(store: Store, supervisor: Supervisor) -> Flask:
         )
         if key is None:
             key = store.write(
-                """INSERT INTO jobs(name,url,quality,provider_id,encoder,options,device,keep_ts)
-                                 VALUES(?,?,?,?,?,?,?,?)""",
+                """INSERT INTO jobs(name,url,quality,proxy,provider_id,encoder,options,device,keep_ts)
+                                 VALUES(?,?,?,?,?,?,?,?,?)""",
                 args,
             )
         else:
             store.write(
-                """UPDATE jobs SET name=?,url=?,quality=?,provider_id=?,encoder=?,options=?,device=?,keep_ts=?
-                   WHERE id=?""",
+                """UPDATE jobs SET name=?,url=?,quality=?,proxy=?,provider_id=?,encoder=?,options=?,device=?,
+                   keep_ts=? WHERE id=?""",
                 (*args, key),
             )
         return jsonify(id=key)

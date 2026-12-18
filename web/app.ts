@@ -19,6 +19,7 @@ interface Job {
   name: string;
   url: string;
   quality: string;
+  proxy: string;
   provider_id: number | null;
   provider_name: string | null;
   enabled: number;
@@ -56,7 +57,7 @@ const labels: Record<string, string> = {
   queued: "대기",
   converting: "변환 중",
   done: "완료",
-  off: "변환 안 함 · TS 유지",
+  off: "아무것도 안 함 · TS 그대로 유지",
   copy: "리먹스 · 재인코딩 없음",
   libx264: "H.264 · CPU",
   libx265: "H.265 · CPU",
@@ -206,6 +207,13 @@ function jobRow(j: Job): HTMLElement {
       button(j.enabled ? "정지" : "시작", (): Promise<void> =>
         change("jobs/" + j.id + "/enabled", "POST", { enabled: !j.enabled }),
       ),
+      ...(j.proxy
+        ? [
+            button("프록시 테스트", async (): Promise<void> =>
+              toast(await testProxy(j.id)),
+            ),
+          ]
+        : []),
       button("편집", (): void => editJob(j)),
       button(
         "삭제",
@@ -253,12 +261,34 @@ async function testScript(
   scriptLanguage: string,
   scriptValues: string,
 ): Promise<string> {
-  const result = await api<{ headers: string[] }>("test", "POST", {
+  const result = await api<{
+    headers: string[];
+    variables: string[];
+    streamlink_arguments: string[];
+  }>("test", "POST", {
     script: scriptSource,
     language: scriptLanguage,
     values: scriptValues,
   });
-  return "조회 성공 · " + result.headers.join(", ") + " (값 숨김)";
+  const variables = result.variables.length
+    ? "env: " + result.variables.join(", ")
+    : "env 없음";
+  return (
+    "독립 실행 성공 · " +
+    variables +
+    " · " +
+    result.streamlink_arguments.join(" ")
+  );
+}
+async function testProxy(id: number): Promise<string> {
+  const result = await api<{ ip: string; country?: string; city?: string }>(
+    "jobs/" + id + "/proxy-test",
+    "POST",
+    {},
+  );
+  return ["프록시 연결 성공", result.ip, result.country, result.city]
+    .filter(Boolean)
+    .join(" · ");
 }
 function providerRow(p: Provider): HTMLElement {
   return row(
@@ -376,7 +406,7 @@ function editJob(j?: Job): void {
   keep.checked = !!j?.keep_ts;
   device.value = j?.device || "";
   if (j) {
-    for (const k of ["name", "url", "quality"] as const)
+    for (const k of ["name", "url", "quality", "proxy"] as const)
       (jobForm.elements.namedItem(k) as HTMLInputElement).value = j[k];
     provider.value = j.provider_id ? String(j.provider_id) : "";
   }

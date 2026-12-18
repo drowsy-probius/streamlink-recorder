@@ -19,6 +19,8 @@ class StreamError(Exception):
 
 def arguments(job: dict[str, Any], probe: bool) -> list[str]:
     args = ["--no-config", "--plugin-dir", "/plugins", "--http-timeout", "15"]
+    if job.get("proxy"):
+        args += ["--http-proxy", job["proxy"]]
     for key, value in headers(job.get("script"), job.get("language"), job.get("values_json")).items():
         args += ["--http-header", f"{key}={value}"]
     args += ["--json" if probe else "--stdout", "--", job["url"]]

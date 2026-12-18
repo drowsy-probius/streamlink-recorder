@@ -10,7 +10,7 @@ from typing import Any, Self
 import pytest
 
 from entrypoint import create_app
-from util import providers, stream
+from util import providers, proxy, stream
 from util.convert import convert, ffmpeg_command, probe
 from util.recorder import Supervisor
 from util.store import Store
@@ -60,6 +60,15 @@ def make_ts(path: Path) -> None:
     )
 
 
+def test_fresh_database_migrates_to_head(tmp_path: Path) -> None:
+    path = tmp_path / "fresh.sqlite3"
+    store = Store(path)
+    columns = {row["name"] for row in store.read("PRAGMA table_info(jobs)")}
+    assert "proxy" in columns
+    assert store.read("SELECT version_num FROM alembic_version") == [{"version_num": "0001"}]
+    assert store.jobs() == []
+
+
 def test_dashboard_persists_and_hides_headers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     db = tmp_path / "config.sqlite3"
     script = "import json, os; print(json.dumps({'Cookie': os.environ['COOKIE']}))"
@@ -71,18 +80,30 @@ def test_dashboard_persists_and_hides_headers(tmp_path: Path, monkeypatch: pytes
     provider_data = {"name": "test", "language": "python", "script": script, "values": values}
     saved = api.post("/api/providers", json=provider_data).json
     result = api.post("/api/test", json=provider_data)
-    assert result.json == {"headers": ["Cookie"]}
+    assert result.json == {
+        "headers": ["Cookie"],
+        "variables": ["COOKIE"],
+        "streamlink_arguments": ["--http-header Cookie=<hidden>"],
+    }
     assert b"private-canary" not in result.data
     assert providers.headers(script, "python", values)["Cookie"] == "private-canary"
     changed = json.dumps({"COOKIE": "changed"})
     assert providers.headers(script, "python", changed)["Cookie"] == "changed"
     job = api.post(
-        "/api/jobs", json={"name": "one", "provider_id": saved["id"], "url": "https://example.org"}
+        "/api/jobs",
+        json={
+            "name": "one",
+            "provider_id": saved["id"],
+            "url": "https://example.org",
+            "proxy": "http://proxy1:8888",
+        },
     ).json
     assert api.delete("/api/providers/1").status_code == 409
     api.post(f"/api/jobs/{job['id']}/enabled", json={"enabled": False})
-    assert Store(db).jobs()[0]["enabled"] == 0
-    assert Store(db).jobs()[0]["keep_ts"] == 0
+    saved_job = Store(db).jobs()[0]
+    assert saved_job["enabled"] == 0 and saved_job["keep_ts"] == 0
+    assert saved_job["proxy"] == "http://proxy1:8888"
+    assert stream.arguments(saved_job, True)[5:7] == ["--http-proxy", "http://proxy1:8888"]
     failed = api.post(
         "/api/test",
         json={"language": "bash", "script": "echo private-canary >&2; exit 1", "values": "{}"},
@@ -96,6 +117,22 @@ def test_dashboard_persists_and_hides_headers(tmp_path: Path, monkeypatch: pytes
         stream.launch(store.jobs()[0])
     assert api.delete("/api/jobs/1").status_code == 200
     assert api.delete("/api/providers/1").status_code == 200
+
+
+def test_saved_job_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = Store(tmp_path / "db.sqlite3")
+    api = create_app(store, Supervisor(store)).test_client()
+    job = api.post("/api/jobs", json={"url": "https://example.org", "proxy": "http://proxy2:8888"}).json
+
+    def fake_run(command: list[str], **_options: Any) -> subprocess.CompletedProcess[bytes]:
+        assert command[-3:] == ["--proxy", "http://proxy2:8888", "https://ifconfig.co/json"]
+        return subprocess.CompletedProcess(command, 0, b'{"ip":"203.0.113.7","country":"Test"}', b"")
+
+    monkeypatch.setattr(proxy.subprocess, "run", fake_run)
+    assert api.post(f"/api/jobs/{job['id']}/proxy-test").json == {
+        "ip": "203.0.113.7",
+        "country": "Test",
+    }
 
 
 def test_two_simultaneous_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -138,7 +175,11 @@ def test_two_simultaneous_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     script = "import json, os; print(json.dumps({'Cookie': os.environ['COOKIE']}))"
     script_values = json.dumps({"COOKIE": "private-canary"})
     provider_data = {"name": "dynamic", "language": "python", "script": script, "values": script_values}
-    assert client.post("/api/test", json=provider_data).json == {"headers": ["Cookie"]}
+    assert client.post("/api/test", json=provider_data).json == {
+        "headers": ["Cookie"],
+        "variables": ["COOKIE"],
+        "streamlink_arguments": ["--http-header Cookie=<hidden>"],
+    }
     client.post("/api/providers", json=provider_data)
     for i in range(2):
         r = client.post(

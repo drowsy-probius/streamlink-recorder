@@ -15,7 +15,11 @@ The container listens on `0.0.0.0:8080` and runs as UID/GID 1000. There is no da
 
 Create Python or Bash header scripts directly in the dashboard. Stored JSON values are supplied as environment variables; the script prints one JSON object containing HTTP header names and values. Secret-store-specific behavior, Docker networks, and hardware devices are not built in. The OpenBao file under `examples/` is only reference code that can be adapted and pasted into the dashboard.
 
+Each job can set an optional HTTP proxy such as `http://proxy1:8888`. It applies only to that job's Streamlink probe and download. Leave it empty for a direct connection.
+
 Completed TS segments are converted beside the source. The default is CPU H.264. A successfully verified MP4 replaces its TS unless **원본 TS 보존** is selected. Hardware devices are optional, user-supplied Docker mappings and job settings.
+
+SQLAlchemy models and ordered Alembic revisions manage SQLite. Every container start automatically upgrades the existing database to the latest revision.
 
 ```bash
 uv sync --locked

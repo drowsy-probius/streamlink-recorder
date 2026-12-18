@@ -1,6 +1,9 @@
 **
 !Dockerfile
 !entrypoint.py
+!alembic.ini
+!migrations/
+!migrations/**/*.py
 !util/
 !util/*.py
 !pyproject.toml

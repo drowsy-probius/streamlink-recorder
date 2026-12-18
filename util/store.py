@@ -6,45 +6,17 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Self
 
+from .migrate import upgrade
+
 
 class Store:
     def __init__(self: Self, path: str | Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        upgrade(self.path)
         with self.connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS providers (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
-                    program TEXT NOT NULL DEFAULT '',
-                    language TEXT NOT NULL DEFAULT 'python', script TEXT NOT NULL DEFAULT '',
-                    values_json TEXT NOT NULL DEFAULT '{}');
-                CREATE TABLE IF NOT EXISTS jobs (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, url TEXT NOT NULL,
-                    quality TEXT NOT NULL, provider_id INTEGER REFERENCES providers(id),
-                    enabled INTEGER NOT NULL DEFAULT 1,
-                    encoder TEXT NOT NULL, options TEXT NOT NULL, device TEXT NOT NULL DEFAULT '',
-                    keep_ts INTEGER NOT NULL DEFAULT 0);
-                CREATE TABLE IF NOT EXISTS conversions (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER, name TEXT NOT NULL,
-                    path TEXT NOT NULL UNIQUE, encoder TEXT NOT NULL, options TEXT NOT NULL,
-                    device TEXT NOT NULL DEFAULT '', keep_ts INTEGER NOT NULL,
-                    state TEXT NOT NULL DEFAULT 'queued', message TEXT DEFAULT '', progress REAL DEFAULT 0,
-                    source_size INTEGER DEFAULT 0, output_size INTEGER DEFAULT 0,
-                    created INTEGER NOT NULL DEFAULT (unixepoch()));
-                CREATE INDEX IF NOT EXISTS conversion_status ON conversions(state,id);
-            """)
-            self._column(db, "providers", "language", "TEXT NOT NULL DEFAULT 'python'")
-            self._column(db, "providers", "script", "TEXT NOT NULL DEFAULT ''")
-            self._column(db, "providers", "values_json", "TEXT NOT NULL DEFAULT '{}'")
-            self._column(db, "jobs", "device", "TEXT NOT NULL DEFAULT ''")
-            self._column(db, "conversions", "device", "TEXT NOT NULL DEFAULT ''")
             db.execute("UPDATE conversions SET state='queued',progress=0 WHERE state='converting'")
-
-    @staticmethod
-    def _column(db: sqlite3.Connection, table: str, name: str, declaration: str) -> None:
-        if name not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
-            db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
 
     @contextmanager
     def connect(self: Self) -> Iterator[sqlite3.Connection]:

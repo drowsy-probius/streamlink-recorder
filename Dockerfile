@@ -31,6 +31,9 @@ LABEL org.opencontainers.image.source="https://github.com/drowsy-probius/streaml
 COPY --from=web /build/app.js /build/index.html /build/style.css /app/web/
 COPY entrypoint.py /app/
 COPY util/ /app/util/
+COPY alembic.ini /app/
+COPY migrations/ /app/migrations/
+RUN chmod -R a+rX /app/migrations
 USER 1000:1000
 WORKDIR /data
 VOLUME ["/data", "/plugins", "/config"]

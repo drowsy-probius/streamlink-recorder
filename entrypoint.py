@@ -2,6 +2,7 @@ import json
 import os
 import signal
 import sqlite3
+import threading
 from importlib.metadata import version
 from pathlib import Path
 from types import FrameType
@@ -9,7 +10,7 @@ from types import FrameType
 from flask import Flask, Response, jsonify, request
 from waitress import serve
 
-from util import providers, proxy
+from util import icons, providers, proxy
 from util.convert import ENCODERS, tuning
 from util.recorder import Supervisor
 from util.store import Store
@@ -45,7 +46,8 @@ def create_app(store: Store, supervisor: Supervisor) -> Flask:
             "style-src 'self' https://cdn.jsdelivr.net/npm/codemirror@5.65.16/; style-src-attr 'unsafe-inline'"
         )
         response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Cache-Control"] = "no-store"
+        if request.endpoint != "favicon":
+            response.headers["Cache-Control"] = "no-store"
         return response
 
     @app.get("/")
@@ -57,11 +59,29 @@ def create_app(store: Store, supervisor: Supervisor) -> Flask:
         alive = supervisor.monitor.is_alive() and supervisor.encoder.is_alive()
         return jsonify(ok=alive), 200 if alive else 503
 
+    @app.get("/api/favicon/<domain>")
+    def favicon(domain: str) -> Response:
+        rows = store.read("SELECT image,mime FROM favicons WHERE domain=?", (domain,))
+        if rows and rows[0]["image"]:
+            response = Response(rows[0]["image"], mimetype=rows[0]["mime"])
+            response.cache_control.max_age = 3600
+        else:
+            response = Response(
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><g fill="none" stroke="#77859c" stroke-width="1.5"><circle cx="10" cy="10" r="8"/><ellipse cx="10" cy="10" rx="4" ry="8"/><path d="M2 10h16"/></g></svg>',
+                mimetype="image/svg+xml",
+            )
+            response.cache_control.max_age = 60 if rows else 3
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
     @app.get("/api/state")
     def state() -> Response:
         jobs = store.jobs()
         statuses = supervisor.statuses()
+        revisions = {r["domain"]: r["expires"] for r in store.read("SELECT domain, expires FROM favicons")}
         for job in jobs:
+            job["domain"] = icons.domain(job["url"])
+            job["icon_revision"] = revisions.get(job["domain"], 0)
             job["status"] = statuses.get(job["id"], {"state": "waiting" if job["enabled"] else "paused"})
         queue = store.read("""SELECT id,job_id,name,path,state,message,progress,source_size,output_size,
                               encoder,created,keep_ts FROM conversions
@@ -195,6 +215,7 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, shutdown)
     supervisor.start()
+    threading.Thread(target=icons.worker, args=(store, supervisor.stop), daemon=True).start()
     try:
         serve(
             app, host="0.0.0.0", port=int(os.getenv("PORT", "8080")), threads=8, max_request_body_size=65536

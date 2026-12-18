@@ -64,7 +64,7 @@ def test_fresh_database_migrates_to_head(tmp_path: Path) -> None:
     store = Store(path)
     columns = {row["name"] for row in store.read("PRAGMA table_info(jobs)")}
     assert "proxy" in columns
-    assert store.read("SELECT version_num FROM alembic_version") == [{"version_num": "0003"}]
+    assert store.read("SELECT version_num FROM alembic_version") == [{"version_num": "0004"}]
     assert store.read("SELECT * FROM recordings") == []
     assert store.jobs() == []
 

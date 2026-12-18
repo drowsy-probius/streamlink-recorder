@@ -451,3 +451,4 @@ output {
 }
 .bitrate { display: block; width: 150px; height: 27px; margin-top: 6px; margin-left: auto; }
 nav { overflow-x: auto; }
+.favicon { width: 20px; height: 20px; object-fit: contain; vertical-align: -4px; margin-right: 9px; border-radius: 4px; }

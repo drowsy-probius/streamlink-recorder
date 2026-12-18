@@ -61,3 +61,12 @@ class Recording(Base):
     name: Mapped[str] = mapped_column(Text)
     started: Mapped[int] = mapped_column(Integer)
     summary: Mapped[str] = mapped_column(Text)
+
+
+class Favicon(Base):
+    __tablename__ = "favicons"
+
+    domain: Mapped[str] = mapped_column(Text, primary_key=True)
+    image: Mapped[bytes]
+    mime: Mapped[str] = mapped_column(Text)
+    expires: Mapped[int] = mapped_column(Integer)

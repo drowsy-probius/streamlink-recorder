@@ -19,7 +19,7 @@ ENCODERS = {
     "libx264": "-preset veryfast -crf 23 -b:a 128k",
     "libx265": "-preset fast -crf 26 -b:a 128k",
     "h264_vaapi": "-qp 24 -b:a 128k",
-    "hevc_vaapi": "-qp 26 -b:a 128k",
+    "hevc_vaapi": "-global_quality 22 -b:v 80% -c:a copy",
     "h264_qsv": "-global_quality 23 -preset medium -b:a 128k",
     "hevc_qsv": "-global_quality 26 -preset medium -b:a 128k",
     "h264_nvenc": "-preset p4 -cq 23 -b:a 128k",
@@ -28,6 +28,7 @@ ENCODERS = {
 }
 # Output tuning only. The recorder owns input/output locations, codec and filter graph.
 TUNING = {
+    "-c:a",
     "-preset",
     "-crf",
     "-cq",
@@ -55,42 +56,137 @@ def tuning(options: str) -> list[str]:
         k not in TUNING or v.startswith("-") for k, v in zip(parts[::2], parts[1::2], strict=True)
     ):
         raise ValueError("FFmpeg 출력 옵션을 확인하세요.")
+
+    for key, value in zip(parts[::2], parts[1::2], strict=True):
+        if key == "-c:a" and value not in {"aac", "copy"}:
+            raise ValueError("오디오 코덱은 aac 또는 copy만 지원합니다.")
+        if "%" in value and (
+            key != "-b:v"
+            or not value.endswith("%")
+            or not value[:-1].isdecimal()
+            or not 1 <= int(value[:-1]) <= 100
+        ):
+            raise ValueError("목표 비트레이트는 1%~100%로 지정하세요.")
     return parts
 
 
-def ffmpeg_command(src: Path, temp: Path, encoder: str, options: str, device: str = "") -> list[str]:
-    command = ["ffmpeg", "-nostdin", "-n", "-loglevel", "error", "-nostats", "-xerror", "-progress", "pipe:1"]
-    if encoder.endswith("_vaapi") and device:
-        command += ["-vaapi_device", device]
+def hardware_args(encoder: str, device: str) -> tuple[list[str], list[str]]:
+    if encoder.endswith("_vaapi"):
+        return ["-vaapi_device", device], ["-vf", "format=nv12,hwupload"]
     if encoder.endswith("_qsv"):
-        if device:
-            command += ["-init_hw_device", f"vaapi=va:{device}", "-init_hw_device", "qsv=hw@va"]
-        else:
-            command += ["-init_hw_device", "qsv=hw"]
-        command += ["-filter_hw_device", "hw"]
+        return [
+            "-init_hw_device",
+            f"vaapi=va:{device}",
+            "-init_hw_device",
+            "qsv=hw@va",
+            "-filter_hw_device",
+            "hw",
+        ], ["-vf", "format=nv12,hwupload=extra_hw_frames=64"]
+    if encoder.endswith("_nvenc"):
+        return [], ["-gpu", device or "any"]
+    return [], []
+
+
+def candidates(encoder: str, dri: Path = Path("/dev/dri"), drm: Path = Path("/sys/class/drm")) -> list[str]:
+    if encoder.endswith("_nvenc"):
+        return ["any"]
+    devices: list[tuple[int, str]] = []
+    for node in dri.glob("renderD*"):
+        info = drm / node.name / "device"
+        try:
+            vendor = (info / "vendor").read_text().strip()
+        except OSError:
+            vendor = ""
+        if encoder.endswith("_qsv") and vendor and vendor != "0x8086":
+            continue
+        try:
+            model = (info / "device").read_text().strip()
+        except OSError:
+            model = ""
+        # Prefer Arc A380, then other Intel devices. Probe unknown devices too.
+        rank = 0 if (vendor, model) == ("0x8086", "0x56a5") else 1 if vendor == "0x8086" else 2
+        devices.append((rank, str(node)))
+    return [path for _, path in sorted(devices)]
+
+
+def supports(encoder: str, device: str) -> bool:
+    before, after = hardware_args(encoder, device)
+    try:
+        result = subprocess.run(
+            [
+                "ffmpeg",
+                "-nostdin",
+                "-v",
+                "error",
+                *before,
+                "-f",
+                "lavfi",
+                "-i",
+                "color=size=320x240:rate=25",
+                "-frames:v",
+                "1",
+                "-c:v",
+                encoder,
+                *after,
+                "-f",
+                "null",
+                "-",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=8,
+        )
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def select_device(encoder: str, device: str) -> str:
+    if not encoder.endswith(("_vaapi", "_qsv", "_nvenc")):
+        return ""
+    if device.strip():
+        return device.strip()
+    for candidate in candidates(encoder):
+        if supports(encoder, candidate):
+            return candidate
+    raise RuntimeError(
+        f"{encoder} 자동 선택 실패. 컨테이너에서 사용할 수 있는 GPU가 없습니다. TS를 유지합니다."
+    )
+
+
+def ffmpeg_command(
+    src: Path, temp: Path, encoder: str, options: str, device: str = "", source_rate: int = 0
+) -> list[str]:
+    command = ["ffmpeg", "-nostdin", "-n", "-loglevel", "error", "-nostats", "-xerror", "-progress", "pipe:1"]
+    before, after = hardware_args(encoder, device)
+    command += before
+    if encoder.endswith("_vaapi"):
+        command += ["-hwaccel", "vaapi"]
     command += ["-i", str(src), "-map", "0:v:0?", "-map", "0:a?"]
     if encoder == "copy":
         command += ["-c", "copy"]
     else:
-        if encoder.endswith("_vaapi"):
-            command += ["-vf", "format=nv12,hwupload"]
-        if encoder.endswith("_qsv"):
-            command += ["-vf", "format=nv12,hwupload=extra_hw_frames=64"]
-        command += ["-c:v", encoder, "-c:a", "aac"]
+        args = tuning(options)
+        if "-c:a" not in args[::2]:
+            args += ["-c:a", "aac"]
+        for i in range(1, len(args), 2):
+            if args[i].endswith("%"):
+                args[i] = str(max(1, (source_rate or 6000000) * int(args[i][:-1]) // 100000)) + "k"
+        command += ["-c:v", encoder, *after]
         if encoder.startswith(("hevc", "libx265")):
             command += ["-tag:v", "hvc1"]
-        command += tuning(options)
+        command += args
     return command + ["-movflags", "+faststart", str(temp)]
 
 
-def probe(path: Path) -> tuple[float, int, int]:
+def media_info(path: Path) -> tuple[float, int, int, int]:
     result = subprocess.run(
         [
             "ffprobe",
             "-v",
             "error",
             "-show_entries",
-            "format=duration:stream=codec_type",
+            "format=duration,bit_rate:stream=codec_type",
             "-of",
             "json",
             str(path),
@@ -101,7 +197,17 @@ def probe(path: Path) -> tuple[float, int, int]:
     )
     info = json.loads(result.stdout)
     tracks = [s["codec_type"] for s in info["streams"]]
-    return float(info["format"]["duration"]), tracks.count("video"), tracks.count("audio")
+    rate = str(info["format"].get("bit_rate", ""))
+    return (
+        float(info["format"]["duration"]),
+        tracks.count("video"),
+        tracks.count("audio"),
+        int(rate) if rate.isdecimal() else 0,
+    )
+
+
+def probe(path: Path) -> tuple[float, int, int]:
+    return media_info(path)[:3]
 
 
 def publish(temp: Path, dst: Path) -> None:
@@ -133,10 +239,14 @@ def convert(
     before = src.stat()
     if src.is_symlink() or before.st_size != row["source_size"]:
         return "error", "대기 중 원본 파일이 변경됐습니다.", 0
-    duration, video, audio = probe(src)
+    duration, video, audio, rate = media_info(src)
     if duration <= 0 or not (audio or video):
         raise ValueError("empty recording")
-    cmd = ffmpeg_command(src, temp, row["encoder"], row["options"], row.get("device", ""))
+    try:
+        device = select_device(row["encoder"], row.get("device", ""))
+    except RuntimeError as exc:
+        return "error", str(exc), 0
+    cmd = ffmpeg_command(src, temp, row["encoder"], row["options"], device, rate)
     temp.unlink(missing_ok=True)  # interrupted partial for this queue item
     proc = None
     try:

@@ -20,6 +20,8 @@ interface Status {
   parts?: number;
 }
 interface Job {
+  domain: string;
+  icon_revision: number;
   id: number;
   name: string;
   url: string;
@@ -68,7 +70,7 @@ const labels: Record<string, string> = {
   libx264: "H.264 · CPU",
   libx265: "H.265 · CPU",
   h264_vaapi: "H.264 · VA-API",
-  hevc_vaapi: "H.265 · VA-API",
+  hevc_vaapi: "H.265 · VA-API (Arc A380 우선)",
   h264_qsv: "H.264 · Intel QSV",
   hevc_qsv: "H.265 · Intel QSV",
   h264_nvenc: "H.264 · NVIDIA",
@@ -227,7 +229,7 @@ function jobRow(j: Job): HTMLElement {
   const s = j.status,
     active = s.state === "recording";
   const metric = active ? recordingMetric(s) : undefined;
-  return row(
+  const item = row(
     j.name,
     s.state,
     [active ? recordingInfo(s) || j.quality : j.quality, labels[j.encoder], j.provider_name || "인증 없음"].join(
@@ -256,6 +258,15 @@ function jobRow(j: Job): HTMLElement {
     ],
     metric,
   );
+  if (j.domain) {
+    const icon = new Image(20, 20);
+    icon.className = "favicon";
+    icon.alt = "";
+    icon.title = j.domain;
+    icon.src = "/api/favicon/" + encodeURIComponent(j.domain) + "?v=" + j.icon_revision;
+    item.querySelector(".name")?.prepend(icon);
+  }
+  return item;
 }
 function conversionRow(c: Conversion): HTMLElement {
   const metric = node(
@@ -412,7 +423,11 @@ async function refresh(): Promise<void> {
 function policy(): void {
   const off = encoder.value === "off";
   el("opts-label").hidden = off || encoder.value === "copy";
-  el("device-label").hidden = !encoder.value.endsWith("_vaapi") && !encoder.value.endsWith("_qsv");
+  const nvenc = encoder.value.endsWith("_nvenc");
+  device.disabled = !nvenc && !encoder.value.endsWith("_vaapi") && !encoder.value.endsWith("_qsv");
+  el("device-label").hidden = device.disabled;
+  el("device-caption").textContent = nvenc ? "NVIDIA GPU 번호 (선택)" : "하드웨어 장치 경로 (선택)";
+  device.placeholder = nvenc ? "자동 선택 · 직접 지정 시 0부터 시작" : "비워 두면 호환 GPU 자동 선택";
   el("keep-label").hidden = off;
   el("policy").textContent = off
     ? "녹화 파일을 TS로 저장합니다."
@@ -440,6 +455,7 @@ function editJob(j?: Job): void {
   options.value = j?.options ?? state.encoders[encoder.value];
   keep.checked = !!j?.keep_ts;
   device.value = j?.device || "";
+  device.dataset.nvenc = String(encoder.value.endsWith("_nvenc"));
   if (j) {
     for (const k of ["name", "url", "quality", "proxy"] as const)
       (jobForm.elements.namedItem(k) as HTMLInputElement).value = j[k];
@@ -511,6 +527,8 @@ for (const b of document.querySelectorAll<HTMLButtonElement>("[data-close]"))
 el("new-job").onclick = (): void => editJob();
 el("new-provider").onclick = (): void => editProvider();
 encoder.onchange = (): void => {
+  if (device.dataset.nvenc !== String(encoder.value.endsWith("_nvenc"))) device.value = "";
+  device.dataset.nvenc = String(encoder.value.endsWith("_nvenc"));
   options.value = state.encoders[encoder.value];
   policy();
 };
